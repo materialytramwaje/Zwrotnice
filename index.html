@@ -1411,9 +1411,17 @@ function initFirebase() {
 function przetworzDodatki(snap) {
   const lista = [];
   snap.forEach(d => {
-    const x = d.data();
-    if (!x || !poprawnyDodatek(x) || x.id !== d.id) return;
-    lista.push({ id: x.id, n: [x.n[0], x.n[1]], h: x.h, def: x.def, b: x.b.map(br => ({ d: br.d, p: Array.from({ length: Math.floor(br.p.length / 2) }, (_, i) => [br.p[i * 2], br.p[i * 2 + 1]]) })), linie: x.linie.slice(), autor: x.autor, autorNazwa: x.autorNazwa })
+    const raw = d.data();
+    if (!raw || raw.id !== d.id || !Array.isArray(raw.b)) return;
+    const x = Object.assign({}, raw, {
+      b: raw.b.map(br => Object.assign({}, br, {
+        p: Array.isArray(br.p) && br.p.length && typeof br.p[0] === 'number'
+          ? Array.from({ length: Math.floor(br.p.length / 2) }, (_, i) => [br.p[i * 2], br.p[i * 2 + 1]])
+          : br.p
+      }))
+    });
+    if (!poprawnyDodatek(x)) return;
+    lista.push({ id: x.id, n: [x.n[0], x.n[1]], h: x.h, def: x.def, b: x.b.map(br => ({ d: br.d, p: br.p.map(p => [p[0], p[1]]) })), linie: x.linie.slice(), autor: x.autor, autorNazwa: x.autorNazwa })
   });
   dodatkiGlobalne = lista;
   /* lokalne kopie wspólnych zwrotnic (te same id) są już zbędne */
@@ -1428,8 +1436,17 @@ function przetworzDodatki(snap) {
 function przetworzBazy(snap) {
   const z = {};
   snap.forEach(d => {
-    const x = d.data(); if (!poprawnaBazowa(x)) return;
-    z[x.klucz] = Object.assign({}, x, { id: d.id, b: x.b.map(br => Object.assign({}, br, { p: Array.from({ length: Math.floor(br.p.length / 2) }, (_, i) => [br.p[i * 2], br.p[i * 2 + 1]]) })) })
+    const raw = d.data();
+    if (!raw || !Array.isArray(raw.b)) return;
+    const x = Object.assign({}, raw, {
+      b: raw.b.map(br => Object.assign({}, br, {
+        p: Array.isArray(br.p) && br.p.length && typeof br.p[0] === 'number'
+          ? Array.from({ length: Math.floor(br.p.length / 2) }, (_, i) => [br.p[i * 2], br.p[i * 2 + 1]])
+          : br.p
+      }))
+    });
+    if (!poprawnaBazowa(x)) return;
+    z[x.klucz] = Object.assign({}, x, { id: d.id })
   });
   zmianyBaz = z; przebudujBazSid(); odswiezEdytor();
   if (el && map && map.hasLayer(el)) paint()
