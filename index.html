@@ -58,7 +58,7 @@ T.forEach(t => t[4].forEach(s => { if (!(s[5] in ORYG_DEF)) ORYG_DEF[s[5]] = s[1
 
 /* kierunek bazowy: zmiana administratora/+5 (nakładka) ma pierwszeństwo przed poprawkami społeczności;
    jeśli nakładka tylko przepisuje pierwotny kierunek, poprawki społeczności nadal działają */
-const bazDef = sid => { const o = bazSid[sid]; if (!o || !o.def) return null; if (!(sid in ORYG_DEF)) return o.def; return o.def !== ORYG_DEF[sid] ? o.def : null };
+const bazDef = sid => { const o = bazSid[sid]; if (!o || !o.def) return null; if (o.br && o.br.wymuszony) return o.def; if (!(sid in ORYG_DEF)) return o.def; return o.def !== ORYG_DEF[sid] ? o.def : null };
 const base = s => bazDef(s[5]) || zatw[s[5]] || shared[s[5]] || s[1];   // sygnał bez lokalnej poprawki
 const sig = s => fix[s[5]] || base(s);                  // sygnał pokazywany motorniczemu
 const zapiszFix = () => { try { localStorage.zfix = JSON.stringify(fix) } catch (e) {} };
@@ -922,7 +922,7 @@ function nakladkaGrupy(g) {
     id: fidGrupy(raw.klucz), klucz: raw.klucz, usunieta: false, n: raw.n.slice(), h: normKat(raw.h),
     b: Object.keys(raw.b).map(sid => {
       const br = raw.b[sid];
-      return { sid, def: br.s[1], p: br.line.map(p => p.slice()), linie: [...br.l].map(String).sort((a, b) => a - b) }
+      return { sid, def: br.s[1], p: br.line.map(p => p.slice()), linie: [...br.l].map(String).sort((a, b) => a - b), wymuszony: false }
     })
   }
 }
@@ -935,7 +935,7 @@ function zapiszBazowa(ov) {
     const dane = {
       klucz: ov.klucz, usunieta: !!ov.usunieta, n: [Number(ov.n[0]), Number(ov.n[1])], h: Number(normKat(ov.h)),
       // Firestore nie obsługuje zagnieżdżonych tablic — geometria jest płaska w bazie.
-      b: ov.b.map(br => ({ sid: br.sid, def: br.def, p: br.p.flatMap(p => [Number(p[0]), Number(p[1])]), linie: br.linie.map(String) })),
+      b: ov.b.map(br => ({ sid: br.sid, def: br.def, p: br.p.flatMap(p => [Number(p[0]), Number(p[1])]), linie: br.linie.map(String), wymuszony: !!br.wymuszony })),
       autor: ja.uid, autorNazwa: (ja.nazwa || 'Motorniczy').slice(0, 80), zmieniono: firebase.firestore.FieldValue.serverTimestamp()
     };
     FB.db.collection('zwrotniceBazowe').doc(ov.id || fidGrupy(ov.klucz)).set(dane)
@@ -1086,7 +1086,7 @@ function paintBazowaEdytor(panel, g, B) {
     const d = stara ? sig(stara.s) : br.def;
     const rozny = d !== br.def;
     panel.append(akapit(`Odnoga ${k + 1}${ORYG_DEF[br.sid] ? '' : ' (dodana)'} — obowiązuje teraz: ${d}; domyślny kierunek: ${br.def}${rozny ? ' (aktywna poprawka społeczności)' : ''}`));
-    const w = wiersz(...KIER.map(v => przycisk(v, () => edytuj(() => { br.def = v }, `Ustawiono domyślny kierunek odnogi ${k + 1}: ${v}.`), v === br.def ? v : '')));
+    const w = wiersz(...KIER.map(v => przycisk(v, () => edytuj(() => { br.def = v; br.wymuszony = true }, `Ustawiono kierunek odnogi ${k + 1}: ${v}. Zastępuje teraz poprawkę społeczną.`), v === br.def ? v : '')));
     w.append(przycisk('Usuń', () => { if (confirm('Usunąć tę odnogę ze zwrotnicy? Trasy korzystające z niej stracą w tym miejscu sygnał zwrotnicy.')) edytuj(() => { ov.b = ov.b.filter(x => x.sid !== br.sid) }, 'Usunięto odnogę.') }));
     panel.append(w);
     const det = document.createElement('details'); det.style.margin = '4px 0 8px';
