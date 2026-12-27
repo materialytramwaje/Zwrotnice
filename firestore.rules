@@ -1,0 +1,281 @@
+rules_version = '2';
+// Reguły bezpieczeństwa Firestore dla projektu Zwrotnice (plan Spark).
+// Wklej całą zawartość w konsoli Firebase: Firestore Database → Rules → Opublikuj.
+//
+// Model danych:
+//   poprawki/{fid}     – jeden dokument na zwrotnicę (fid = skrót id zwrotnicy):
+//       sid            – identyfikator zwrotnicy z index.html
+//       zatwierdzony   – aktualnie obowiązujący kierunek społeczności (LEWO/PROSTO/PRAWO) albo null
+//       status         – "oczekuje" | "zatwierdzona" | "odrzucona"
+//       kierunek       – testowany kierunek
+//       autor, autorNazwa, utworzono
+//       poparcie       – mapa { uid: true } osób, które wskazały ten kierunek (autor + potwierdzający)
+//       weto           – mapa { uid: true } osób, które wskazały inny kierunek niż testowany
+//       powod          – null | "zatwierdzona" | "wygasla" | "wycofana"
+//       rozstrzygnieto, rozstrzygajacy
+//   uzytkownicy/{uid}  – konto motorniczego:
+//       nazwa, foto, punkty, zatwierdzone, odrzucone, zaufanie, rozliczone { fid: true }, ostatnia, utworzono,
+//       urzdzenia { deviceId: timestamp }, ostatnieUrzadzenie, usunieteUrzadzenie
+//       (miękkie powiązanie konta z urządzeniami: maksymalnie 2 urządzenia; usunięcie zarejestrowanego
+//        urządzenia zwalnia miejsce na nowe; identyfikator urządzenia jest losowy i trzymany w localStorage)
+//
+// Zasada "cichego testu" (stałe muszą zgadzać się z index.html):
+//   Kliknięcie innego kierunku przez zalogowanego motorniczego (na postoju) tworzy cichą propozycję
+//   z autorem w "poparcie". Nie ma podglądu oczekujących zmian.
+//   Autor "pewny" (zaufanie >= 1): zmiana zatwierdza się przy 2 osobach w poparciu (autor + 1 inna osoba).
+//   Autor "niepewny" (zaufanie == 0): zmiana zatwierdza się przy 3 osobach (autor + 2 inne osoby).
+//   Autor "wyciszony" (zaufanie == -1) jest po cichu pomijany (nie może zgłaszać ani potwierdzać).
+//   Dwie inne osoby wskazujące inny kierunek (weto) kończą test; druga z nich zaczyna własny.
+//   Niepotwierdzona propozycja wygasa po 7 dniach (zamyka ją pierwszy klient, który to zauważy).
+//   Punkty autora: +3 za zatwierdzoną, -1 za wygasłą (niepotwierdzoną). Blokada dodawania przy <= -3 pkt.
+//   Zaufanie (ukryte): 1 gdy zatwierdzone > 0 i odrzucone <= 2*zatwierdzone; -1 gdy odrzucone >= 3; inaczej 0.
+//   Punkty i zaufanie autora aktualizuje osoba rozstrzygająca, w tej samej transakcji (getAfter pilnuje zgodności).
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function zalogowany() { return request.auth != null; }
+    function moj() { return request.auth.uid; }
+    function kierunek(v) { return v == 'LEWO' || v == 'PROSTO' || v == 'PRAWO'; }
+    function konto(uid) { return get(/databases/$(database)/documents/uzytkownicy/$(uid)).data; }
+    function zaufanie(z, o) { return (z > 0 && o <= 2 * z) ? 1 : (o >= 3 ? -1 : 0); }
+    function jest(mapa, k) { return (k in mapa) && mapa[k] == true; }
+    function poprawneUrzadzenie(v) { return v is string && v.size() >= 6 && v.size() <= 40; }
+    function moznaDodawac(uid) {
+      let u = konto(uid);
+      return u.zaufanie >= 0 && u.punkty > -3;
+    }
+    function kluczePoprawki() {
+      return ['sid','zatwierdzony','status','kierunek','autor','autorNazwa','utworzono','poparcie','weto','powod','rozstrzygnieto','rozstrzygajacy'];
+    }
+
+    // ---------------- konta motorniczych ----------------
+    match /uzytkownicy/{uid} {
+      function rozliczenie(nowe) {
+        let fid = nowe.ostatnia;
+        let p = getAfter(/databases/$(database)/documents/poprawki/$(fid)).data;
+        let st = resource.data;
+        let zatwierdzil = p.status == 'zatwierdzona' && p.powod == 'zatwierdzona' && p.autor == uid && p.rozstrzygajacy == moj();
+        let wygasla = p.status == 'odrzucona' && p.powod == 'wygasla' && p.autor == uid && p.rozstrzygajacy == moj();
+        return (zatwierdzil
+                && nowe.punkty == st.punkty + 3
+                && nowe.zatwierdzone == st.zatwierdzone + 1
+                && nowe.odrzucone == st.odrzucone
+                && nowe.zaufanie == zaufanie(st.zatwierdzone + 1, st.odrzucone))
+            || (wygasla
+                && nowe.punkty == st.punkty - 1
+                && nowe.odrzucone == st.odrzucone + 1
+                && nowe.zatwierdzone == st.zatwierdzone
+                && nowe.zaufanie == zaufanie(st.zatwierdzone, st.odrzucone + 1));
+      }
+
+      allow read: if zalogowany();
+
+      allow create: if zalogowany() && moj() == uid
+        && request.resource.data.keys().hasOnly(['nazwa','foto','punkty','zatwierdzone','odrzucone','zaufanie','rozliczone','ostatnia','urzdzenia','ostatnieUrzadzenie','usunieteUrzadzenie','utworzono'])
+        && request.resource.data.nazwa is string
+        && request.resource.data.nazwa.size() > 0 && request.resource.data.nazwa.size() <= 80
+        && request.resource.data.foto is string
+        && request.resource.data.punkty == 0
+        && request.resource.data.zatwierdzone == 0
+        && request.resource.data.odrzucone == 0
+        && request.resource.data.zaufanie == 0
+        && request.resource.data.rozliczone == {}
+        && request.resource.data.ostatnia == null
+        && request.resource.data.urzdzenia is map
+        && request.resource.data.urzdzenia.keys().size() <= 2
+        && request.resource.data.ostatnieUrzadzenie == null
+        && request.resource.data.usunieteUrzadzenie == null
+        && request.resource.data.utworzono == request.time;
+
+      allow update: if zalogowany() && (
+        // właściciel konta: nazwa i zdjęcie, rejestracja nowego urządzenia (max 2) albo usunięcie urządzenia
+        // (punktów ani zaufania nie może sobie zmienić)
+        (moj() == uid && (
+          (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nazwa','foto'])
+            && request.resource.data.nazwa is string
+            && request.resource.data.nazwa.size() > 0 && request.resource.data.nazwa.size() <= 80
+            && request.resource.data.foto is string)
+          ||
+          (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['urzdzenia','ostatnieUrzadzenie'])
+            && request.resource.data.urzdzenia is map
+            && request.resource.data.urzdzenia.keys().size() <= 2
+            && poprawneUrzadzenie(request.resource.data.ostatnieUrzadzenie)
+            && request.resource.data.ostatnieUrzadzenie in request.resource.data.urzdzenia
+            && !(request.resource.data.ostatnieUrzadzenie in resource.data.urzdzenia)
+            && request.resource.data.urzdzenia[request.resource.data.ostatnieUrzadzenie] == request.time
+            && request.resource.data.urzdzenia.diff(resource.data.urzdzenia).affectedKeys().hasOnly([request.resource.data.ostatnieUrzadzenie]))
+          ||
+          (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['urzdzenia','usunieteUrzadzenie'])
+            && poprawneUrzadzenie(request.resource.data.usunieteUrzadzenie)
+            && request.resource.data.usunieteUrzadzenie in resource.data.urzdzenia
+            && !(request.resource.data.usunieteUrzadzenie in request.resource.data.urzdzenia)
+            && request.resource.data.urzdzenia is map
+            && request.resource.data.urzdzenia.keys().size() <= 2
+            && request.resource.data.urzdzenia.diff(resource.data.urzdzenia).affectedKeys().hasOnly([request.resource.data.usunieteUrzadzenie]))
+        ))
+        ||
+        // rozliczenie autora przez osobę rozstrzygającą (ta sama transakcja; getAfter widzi stan po zapisie)
+        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['punkty','zatwierdzone','odrzucone','zaufanie','rozliczone','ostatnia'])
+          && request.resource.data.ostatnia is string
+          && !(request.resource.data.ostatnia in resource.data.rozliczone)
+          && jest(request.resource.data.rozliczone, request.resource.data.ostatnia)
+          && request.resource.data.rozliczone.diff(resource.data.rozliczone).affectedKeys().hasOnly([request.resource.data.ostatnia])
+          && rozliczenie(request.resource.data))
+      );
+
+      allow delete: if false;
+    }
+
+    // ---------------- poprawki zwrotnic ----------------
+    match /poprawki/{fid} {
+
+      // czy zmieniane są wyłącznie głosy (poparcie/weto) zalogowanego użytkownika
+      function tylkoMojGlos() {
+        let d = request.resource.data;
+        let r = resource.data;
+        return d.poparcie is map && r.poparcie is map && d.weto is map && r.weto is map
+          && d.poparcie.diff(r.poparcie).affectedKeys().hasOnly([moj()])
+          && d.weto.diff(r.weto).affectedKeys().hasOnly([moj()]);
+      }
+
+      // nowa propozycja na zwrotnicy, na której nie ma oczekującej
+      function nowaPropozycja() {
+        let d = request.resource.data;
+        let r = resource.data;
+        return r.status != 'oczekuje'
+          && d.keys().hasOnly(kluczePoprawki())
+          && d.diff(r).affectedKeys().hasOnly(['status','kierunek','autor','autorNazwa','utworzono','poparcie','weto','powod','rozstrzygnieto','rozstrzygajacy'])
+          && d.sid == r.sid && d.zatwierdzony == r.zatwierdzony
+          && d.status == 'oczekuje'
+          && kierunek(d.kierunek)
+          && (r.zatwierdzony == null || d.kierunek != r.zatwierdzony)
+          && d.autor == moj()
+          && d.autorNazwa is string && d.autorNazwa.size() > 0 && d.autorNazwa.size() <= 80
+          && d.utworzono == request.time
+          && d.poparcie.keys().size() == 1 && jest(d.poparcie, moj())
+          && d.weto.keys().size() == 0
+          && d.powod == null && d.rozstrzygnieto == null && d.rozstrzygajacy == null
+          && moznaDodawac(moj());
+      }
+
+      // potwierdzenie cichej propozycji (ten sam kierunek co testowany) — przy progu zatwierdza
+      function wsparcie() {
+        let d = request.resource.data;
+        let r = resource.data;
+        let autorZ = konto(r.autor).zaufanie;
+        let potrzebne = autorZ >= 1 ? 2 : 3;
+        let liczba = d.poparcie.keys().size();
+        let zatwierdza = liczba >= potrzebne;
+        return r.status == 'oczekuje'
+          && request.time < r.utworzono + duration.value(7, 'd')
+          && moj() != r.autor
+          && konto(moj()).zaufanie >= 0
+          && d.keys().hasOnly(kluczePoprawki())
+          && tylkoMojGlos()
+          && jest(d.poparcie, moj())
+          && !(moj() in d.weto)
+          && d.sid == r.sid && d.kierunek == r.kierunek && d.autor == r.autor && d.autorNazwa == r.autorNazwa && d.utworzono == r.utworzono
+          && (
+            (zatwierdza
+              && d.status == 'zatwierdzona' && d.powod == 'zatwierdzona'
+              && d.zatwierdzony == r.kierunek
+              && d.rozstrzygnieto == request.time && d.rozstrzygajacy == moj()
+              && getAfter(/databases/$(database)/documents/uzytkownicy/$(r.autor)).data.rozliczone[fid] == true
+              && getAfter(/databases/$(database)/documents/uzytkownicy/$(r.autor)).data.ostatnia == fid)
+            ||
+            (!zatwierdza
+              && d.status == 'oczekuje' && d.powod == null
+              && d.zatwierdzony == r.zatwierdzony
+              && d.rozstrzygnieto == null && d.rozstrzygajacy == null)
+          );
+      }
+
+      // inny kierunek niż testowany: weto; druga taka osoba kończy test i zaczyna własny
+      function weto() {
+        let d = request.resource.data;
+        let r = resource.data;
+        let w = jest(r.weto, moj()) ? r.weto.keys().size() : r.weto.keys().size() + 1;
+        let przejmuje = w >= 2 && moznaDodawac(moj());
+        return r.status == 'oczekuje'
+          && request.time < r.utworzono + duration.value(7, 'd')
+          && moj() != r.autor
+          && konto(moj()).zaufanie >= 0
+          && d.keys().hasOnly(kluczePoprawki())
+          && d.sid == r.sid
+          && (
+            (!przejmuje
+              && tylkoMojGlos()
+              && jest(d.weto, moj())
+              && !(moj() in d.poparcie)
+              && d.diff(r).affectedKeys().hasOnly(['poparcie','weto'])
+              && d.status == r.status && d.kierunek == r.kierunek && d.autor == r.autor && d.autorNazwa == r.autorNazwa && d.utworzono == r.utworzono
+              && d.zatwierdzony == r.zatwierdzony && d.powod == r.powod && d.rozstrzygnieto == r.rozstrzygnieto && d.rozstrzygajacy == r.rozstrzygajacy)
+            ||
+            (przejmuje
+              && d.diff(r).affectedKeys().hasOnly(['status','kierunek','autor','autorNazwa','utworzono','poparcie','weto','powod','rozstrzygnieto','rozstrzygajacy'])
+              && d.zatwierdzony == r.zatwierdzony
+              && kierunek(d.kierunek) && d.kierunek != r.kierunek && (r.zatwierdzony == null || d.kierunek != r.zatwierdzony)
+              && d.autor == moj()
+              && d.autorNazwa is string && d.autorNazwa.size() > 0 && d.autorNazwa.size() <= 80
+              && d.utworzono == request.time
+              && d.status == 'oczekuje'
+              && d.poparcie.keys().size() == 1 && jest(d.poparcie, moj())
+              && d.weto.keys().size() == 0
+              && d.powod == null && d.rozstrzygnieto == null && d.rozstrzygajacy == null
+              && moznaDodawac(moj()))
+          );
+      }
+
+      // autor wycofuje swoją oczekującą propozycję (bez punktów karnych)
+      function wycofanie() {
+        let d = request.resource.data;
+        let r = resource.data;
+        return r.status == 'oczekuje' && moj() == r.autor
+          && d.keys().hasOnly(kluczePoprawki())
+          && d.diff(r).affectedKeys().hasOnly(['poparcie','weto','status','powod','rozstrzygnieto','rozstrzygajacy'])
+          && d.sid == r.sid && d.kierunek == r.kierunek && d.zatwierdzony == r.zatwierdzony && d.autor == r.autor && d.autorNazwa == r.autorNazwa && d.utworzono == r.utworzono
+          && d.poparcie.keys().size() == 0 && d.weto.keys().size() == 0
+          && d.status == 'odrzucona' && d.powod == 'wycofana'
+          && d.rozstrzygnieto == request.time && d.rozstrzygajacy == moj();
+      }
+
+      // zamknięcie niepotwierdzonej propozycji po 7 dniach (z rozliczeniem punktów autora w tej samej transakcji)
+      function wygasniecie() {
+        let d = request.resource.data;
+        let r = resource.data;
+        return r.status == 'oczekuje'
+          && request.time > r.utworzono + duration.value(7, 'd')
+          && d.keys().hasOnly(kluczePoprawki())
+          && d.diff(r).affectedKeys().hasOnly(['poparcie','weto','status','powod','rozstrzygnieto','rozstrzygajacy'])
+          && d.sid == r.sid && d.kierunek == r.kierunek && d.zatwierdzony == r.zatwierdzony && d.autor == r.autor && d.autorNazwa == r.autorNazwa && d.utworzono == r.utworzono
+          && d.poparcie.keys().size() == 0 && d.weto.keys().size() == 0
+          && d.status == 'odrzucona' && d.powod == 'wygasla'
+          && d.rozstrzygnieto == request.time && d.rozstrzygajacy == moj()
+          && getAfter(/databases/$(database)/documents/uzytkownicy/$(r.autor)).data.rozliczone[fid] == true
+          && getAfter(/databases/$(database)/documents/uzytkownicy/$(r.autor)).data.ostatnia == fid;
+      }
+
+      allow read: if zalogowany();
+
+      allow create: if zalogowany()
+        && request.resource.data.keys().hasOnly(kluczePoprawki())
+        && request.resource.data.sid is string && request.resource.data.sid.size() > 0 && request.resource.data.sid.size() <= 120
+        && request.resource.data.zatwierdzony == null
+        && request.resource.data.status == 'oczekuje'
+        && kierunek(request.resource.data.kierunek)
+        && request.resource.data.autor == moj()
+        && request.resource.data.autorNazwa is string && request.resource.data.autorNazwa.size() > 0 && request.resource.data.autorNazwa.size() <= 80
+        && request.resource.data.utworzono == request.time
+        && request.resource.data.poparcie.keys().size() == 1 && jest(request.resource.data.poparcie, moj())
+        && request.resource.data.weto.keys().size() == 0
+        && request.resource.data.powod == null
+        && request.resource.data.rozstrzygnieto == null && request.resource.data.rozstrzygajacy == null
+        && moznaDodawac(moj());
+
+      allow update: if zalogowany() && (nowaPropozycja() || wsparcie() || weto() || wycofanie() || wygasniecie());
+
+      allow delete: if false;
+    }
+  }
+}
