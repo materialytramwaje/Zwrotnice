@@ -20,18 +20,18 @@ i poprawki społeczności. Działa w przeglądarce (GitHub Pages) jako statyczna
 - **Edycja zwrotnic na mapie** (przycisk „✏️ Edytuj zwrotnice na mapie”):
   - podgląd zwrotnic z danych tras (niebieskie punkty) z odnogami w kolorach kierunku (czerwony = LEWO, żółty = PROSTO, zielony = PRAWO), przerywana linia = dojazd,
   - zmiana kierunku odnogi przyciskami LEWO / PROSTO / PRAWO (działa jak kliknięcie kierunku w widoku jazdy: lokalnie od razu + cichy test w społeczności, jeśli jesteś zalogowany na postoju),
-  - **własne zwrotnice dodatkowe** (pomarańczowe punkty) — dla miejsc, których nie ma w danych tras: „➕ Dodaj zwrotnicę”, klikasz na mapie; potem dodajesz odnogi („➕ Dodaj odnogę”), ustawiasz dojazd („🎯 Kliknij skąd nadjeżdża” lub obrót ±15°), domyślny kierunek, opcjonalnie linie (bez zaznaczenia = wszystkie) i usuwasz zbędne,
+   - **zwrotnice dodatkowe** (pomara?czowe punkty) ? automatyczny kierunek dojazdu z kierunku jazdy toru OSM; odnogi mo?na dodawa? z geometrii OSM, a r?czna korekta to ?? 180??.
   - punkt można przeciągnąć, aby poprawić położenie,
   - **linie torowe z OpenStreetMap** (fioletowe; pobierane przez Overpass API — przycisk „🔄 Pobierz / odśwież linie OSM z widoku”, bufor w `localStorage.zosm` na 7 dni, przy przeciążonym serwerze zapasowy `overpass.kumi.systems`):
     - „➕ Dodaj zwrotnicę” przyciąga punkt do najbliższej linii torowej (do 18 m) i bierze z niej kierunek dojazdu,
     - „🎯 Kliknij skąd nadjeżdża (dojazd)” — klikasz linię OSM z tyłu zwrotnicy; dojazd ustawia się wzdłuż tej linii (kierunek jazdy w stronę zwrotnicy), a kierunki odnóg są przeliczane,
     - „➕ Dodaj odnogę z linii OSM” — klikasz linię OSM, w którą odchodzi dalszy tor (dalszy kierunek); odnoga dostaje rzeczywisty kształt tej linii (do ok. 230 m, maks. 40 punktów), a LEWO/PROSTO/PRAWO liczy się z geometrii toru ok. 110 m od zwrotnicy względem dojazdu; istniejąca odnoga o tym samym kierunku jest zastępowana nową,
     - gdy w pobliżu kliknięcia nie ma linii OSM, edytor działa jak dawniej (prosta odnoga w stronę kliknięcia),
-    - „↺/↻ ±15°” i „⇄ 180°” zmieniają dojazd i przeliczają odnogi, „🔄 Przelicz odnogi” przelicza ręcznie (np. po ręcznej zmianie), „📌 Przyciągnij do linii OSM” poprawia położenie punktu; przeciąganie także przyciąga do linii (do 12 m),
+     - kierunek dojazdu jest automatycznie wyznaczany z OSM (tak?e z `oneway`); klikni?cie toru dojazdowego podczas dodawania odnogi ustawia dojazd zamiast tworzy? odnog?; dost?pne jest ??? Przyci?gnij do linii OSM?.
     - linie OSM wymagają internetu; bez nich (lub offline) edytor i zapisane zwrotnice działają dalej,
   - zwrotnica dodatkowa jest automatycznie wpinana w trasę, gdy trasa przechodzi w tym samym kierunku w promieniu 25 m i nie ma tam już własnej zwrotnicy (do 70° różnicy azymutu); dostaje identyfikator `x…`,
-  - dodatkowe zwrotnice zapisują się w tej przeglądarce (`localStorage.zdodatkowe`) i można je przenieść między urządzeniami: „⬇ Eksportuj dodatkowe” / „⬆ Wczytaj dodatkowe” (`zwrotnice-dodatkowe.json`),
-  - dodatki lokalne nie trafiają automatycznie do chmury — jeśli chcesz, wgraj plik do repo albo podeślij do dopisania w dane tras.
+   - po zalogowaniu uprawniony u?ytkownik zapisuje dodatki we wsp?lnej kolekcji `zwrotniceDodatkowe`; widz? je wszyscy zalogowani. Dodatki lokalne mo?na opublikowa? przyciskiem ??? Opublikuj dla wszystkich?.
+   - niebieskie zwrotnice bazowe mo?na wsp?lnie przesuwa?, zmienia? ich dojazd i odnogi oraz usuwa? jako administrator albo u?ytkownik z `punkty >= 5`; zmiany s? w `zwrotniceBazowe`.
 - **Społeczność (Firebase, plan Spark) — „cichy test” bez widocznego głosowania:**
   - logowanie przez konto Google (bez haseł w naszej aplikacji),
   - na postoju klikasz inny kierunek zwrotnicy, gdy sygnał jest błędny: lokalnie od razu widzisz swoją poprawkę, a w tle (bez żadnego podglądu „trwa głosowanie”, bez listy oczekujących, bez informacji kto i co zmienia) powstaje cicha propozycja,
@@ -116,10 +116,13 @@ Do testów bez prawdziwego projektu można użyć emulatorów Firebase: w `fireb
   - `rozliczone` (`{ fid: true }` — zabezpieczenie przed podwójnym naliczeniem punktów),
   - `urzdzenia` (`{ deviceId: timestamp }` — maks. 2 wpisy), `ostatnieUrzadzenie`, `usunieteUrzadzenie` (ostatnio usunięte urządzenie),
   - `ostatnia`, `utworzono`.
+- `zwrotniceDodatkowe/{id}` ? wsp?lne pomara?czowe zwrotnice; geometria odn?g jest zapisywana jako p?aska tablica liczb, bo Firestore nie obs?uguje zagnie?d?onych tablic.
+- `zwrotniceBazowe/{id}` ? wsp?lne nak?adki na grupy bazowych zwrotnic.
 
 Klient zapisuje wszystko transakcjami; reguły `firestore.rules` sprawdzają m.in.:
 kto może rozpocząć cichą propozycję (nie przy `≤ −3` pkt, nie wyciszony), że potwierdzić może tylko inna osoba i tylko swój wpis w `poparcie`/`weto`, że próg zależy od zaufania autora, że przy zatwierdzeniu/wygaśnięciu punkty i zaufanie autora są aktualizowane **w tej samej transakcji** (`getAfter`), raz na dokument, oraz że użytkownik nie zmieni sobie sam punktów ani zaufania (może tylko nazwę i zdjęcie).
 
+Edycja bazowych wymaga administratora `materialytramwaje@gmail.com` z potwierdzonym adresem albo co najmniej 5 punkt?w. Po zmianie regu? wklej ca?y `firestore.rules` w konsoli Firebase i kliknij **Opublikuj**.
 ### Konta, urządzenia i hasła
 
 - **Logowanie:** Google (OAuth). Nasza aplikacja nie widzi ani nie przechowuje haseł — hasło wpisujesz na stronie Google, a my dostajemy tylko identyfikator konta, nazwę i zdjęcie. Firebase Auth (produkt Google) przechowuje poświadczenia po swojej stronie (hasła, gdybyś włączył też logowanie e-mail/hasło, są hashowane z solą; my ich nie widzimy). W konsoli warto włączyć **Authentication → Settings → User actions → Email enumeration protection** i nie włączać logowania anonimowego.

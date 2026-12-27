@@ -48,8 +48,18 @@ let shared = {};       // poprawki.json (statyczny plik w repozytorium)
 let zatw = {};         // zatwierdzone poprawki społeczności: id zwrotnicy -> kierunek
 let dodatki = [];      // własne (dodatkowe) zwrotnice dodane na mapie: localStorage.zdodatkowe
 try { const d = JSON.parse(localStorage.zdodatkowe || '[]'); if (Array.isArray(d)) dodatki = d.filter(poprawnyDodatek) } catch (e) {}
+let dodatkiGlobalne = []; // wspólne dodatkowe zwrotnice (Firestore, widoczne dla wszystkich zalogowanych)
+let zmianyBaz = {};       // wspólne zmiany zwrotnic bazowych (Firestore): klucz grupy -> dokument
+let bazSid = {};          // wyliczane: sid gałęzi zwrotnicy bazowej -> { def, sid, ov, br }
+let grupyBazowe = [], sidDoGrupy = {}; // surowe grupy z danych tras (const T): lista i sid -> klucz grupy
+const dodatkiWszystkie = () => dodatkiGlobalne.concat(dodatki.filter(e => !dodatkiGlobalne.some(g => g.id === e.id)));
+const ORYG_DEF = {};      // sid -> pierwotny kierunek z danych tras
+T.forEach(t => t[4].forEach(s => { if (!(s[5] in ORYG_DEF)) ORYG_DEF[s[5]] = s[1] }));
 
-const base = s => zatw[s[5]] || shared[s[5]] || s[1];   // sygnał bez lokalnej poprawki
+/* kierunek bazowy: zmiana administratora/+5 (nakładka) ma pierwszeństwo przed poprawkami społeczności;
+   jeśli nakładka tylko przepisuje pierwotny kierunek, poprawki społeczności nadal działają */
+const bazDef = sid => { const o = bazSid[sid]; if (!o || !o.def) return null; if (!(sid in ORYG_DEF)) return o.def; return o.def !== ORYG_DEF[sid] ? o.def : null };
+const base = s => bazDef(s[5]) || zatw[s[5]] || shared[s[5]] || s[1];   // sygnał bez lokalnej poprawki
 const sig = s => fix[s[5]] || base(s);                  // sygnał pokazywany motorniczemu
 const zapiszFix = () => { try { localStorage.zfix = JSON.stringify(fix) } catch (e) {} };
 
@@ -63,11 +73,13 @@ T.forEach((t, k) => $('r').add(new Option(`${t[0]}: ${t[1]} → ${t[2]}`, k)));
 const LINIE = {};
 T.forEach(t => t[4].forEach(s => { (LINIE[s[5]] = LINIE[s[5]] || new Set()).add(t[0]) }));
 const linieSid = sid => {
-  const e = dodatki.find(x => sidDodatku(x) === sid);
+  const e = dodatkiWszystkie().find(x => sidDodatku(x) === sid);
   if (e) return e.linie.length ? e.linie.slice().sort((a, b) => a - b) : linieDodatku(e);
+  const bs = bazSid[sid];
+  if (bs) return bs.br.linie.length ? bs.br.linie.slice().sort((a, b) => a - b) : liniePrzyPunkcie(bs.ov.n, bs.ov.h);
   return [...(LINIE[sid] || [])].sort((a, b) => a - b)
 };
-const znanaZwrotnica = sid => !!(LINIE[sid] || dodatki.some(x => sidDodatku(x) === sid));
+const znanaZwrotnica = sid => !!(LINIE[sid] || bazSid[sid] || dodatkiWszystkie().some(x => sidDodatku(x) === sid));
 
 /* ---------- stałe społeczności (muszą zgadzać się z firestore.rules) ---------- */
 const POTRZ_PEWNY = 2;           // autor "pewny": autor + 1 potwierdzenie = zmiana
@@ -103,7 +115,7 @@ function draw() {
   const d = sig(s); $('big').className = d; $('big').innerHTML = `<span>${ar[d]}</span>${d}`;
   $('alt').innerHTML = Object.keys(ar).filter(x => x !== d).map(x => `<button class="${x}" data-d="${x}">${ar[x]}<br>${x}</button>`).join('');
   const left = pos == null ? null : Math.round(s[0] - pos);
-  const zrodlo = fix[s[5]] ? 'Twoja poprawka.' : zatw[s[5]] ? 'Poprawka społeczności (zatwierdzona).' : shared[s[5]] ? 'Poprawka z pliku poprawki.json.' : dodatki.some(e => sidDodatku(e) === s[5]) ? 'Twoja zwrotnica dodatkowa.' : s[4] ? 'Potwierdzona.' : 'Niesprawdzona.';
+  const zrodlo = fix[s[5]] ? 'Twoja poprawka.' : bazDef(s[5]) ? 'Poprawka administratora (wspólna).' : zatw[s[5]] ? 'Poprawka społeczności (zatwierdzona).' : shared[s[5]] ? 'Poprawka z pliku poprawki.json.' : dodatkiGlobalne.some(e => sidDodatku(e) === s[5]) ? 'Zwrotnica dodatkowa (wspólna).' : dodatki.some(e => sidDodatku(e) === s[5]) ? 'Twoja zwrotnica dodatkowa (lokalna).' : s[4] ? 'Potwierdzona.' : 'Niesprawdzona.';
   $('info').textContent = `Zwrotnica ${i + 1} z ${R[4].length}. ${left == null ? '' : left >= 0 ? `Za ${left} m.` : `Minięta ${-left} m temu.`} ${zrodlo}`;
   $('live').hidden = !manual;
   dots.forEach((o, k) => o.setStyle({ fillColor: COL[sig(R[4][k])], radius: k === i ? 14 : 9 }))
@@ -250,13 +262,46 @@ function dopasujDodatek(t, e, bezLinii) {
 }
 function dodatkiDlaTrasy(t) {
   const out = [];
-  dodatki.forEach(e => { const b = dopasujDodatek(t, e, false); if (b) out.push([b.s, e.def, e.n[0], e.n[1], 0, sidDodatku(e)]) });
+  dodatkiWszystkie().forEach(e => { const b = dopasujDodatek(t, e, false); if (b) out.push([b.s, e.def, e.n[0], e.n[1], 0, sidDodatku(e)]) });
   return out
 }
+/* zwrotnice wybranej trasy: dane tras + wspólne zmiany zwrotnic bazowych (nakładki) + zwrotnice dodatkowe */
 function zwrotniceTrasy(k) {
-  const t = T[k]; if (!dodatki.length) return t[4];
-  const out = dodatkiDlaTrasy(t); if (!out.length) return t[4];
-  return t[4].concat(out).sort((a, b) => a[0] - b[0])
+  const t = T[k], maNakladki = Object.keys(zmianyBaz).length > 0;
+  if (!dodatkiWszystkie().length && !maNakladki) return t[4];
+  const P = t[3], skum = geometriaTrasy(t), out = [];
+  const rzutTrasy = (n, maxM) => {
+    let best = null;
+    for (let j = 1; j < P.length; j++) {
+      const a = P[j - 1], b = P[j], x = (b[0] - a[0]) * 111320, y = (b[1] - a[1]) * 68100, u = (n[0] - a[0]) * 111320, v = (n[1] - a[1]) * 68100;
+      const dl = Math.hypot(x, y), f = Math.max(0, Math.min(1, (u * x + v * y) / (x * x + y * y || 1))), d = Math.hypot(u - f * x, v - f * y);
+      if (d <= maxM && (!best || d < best.d)) best = { d, s: skum[j - 1] + f * dl, h: Math.atan2(y, x) * 180 / Math.PI }
+    }
+    return best
+  };
+  t[4].forEach(s => {
+    const sid = s[5], kl = sidDoGrupy[sid], ov = kl && zmianyBaz[kl];
+    if (!ov) { out.push(s); return }
+    if (ov.usunieta) return;                                   // zwrotnica usunięta przez admina/+5
+    const br = ov.b.find(x => x.sid === sid); if (!br) return; // ta odnoga została usunięta
+    const pr = rzutTrasy(ov.n, 45); if (!pr) return;           // przeniesiona poza tę trasę
+    out.push([pr.s, br.def, ov.n[0], ov.n[1], s[4], sid])
+  });
+  if (maNakladki) for (const kl in zmianyBaz) {
+    const ov = zmianyBaz[kl]; if (!ov || ov.usunieta) continue;
+    const nowe = ov.b.filter(br => !(br.sid in ORYG_DEF));     // gałęzie dodane w edycji (nowe sid)
+    if (!nowe.length) continue;
+    if (t[4].some(s => sidDoGrupy[s[5]] === kl)) continue;     // trasa ma tu już swoją zwrotnicę z tej grupy
+    const pr = rzutTrasy(ov.n, 25); if (!pr) continue;
+    if (Math.abs(dif(pr.h, ov.h)) > 70) continue;              // trasa jedzie w innym kierunku
+    nowe.forEach(br => {
+      if (br.linie.length && br.linie.indexOf(String(t[0])) < 0) return;
+      out.push([pr.s, br.def, ov.n[0], ov.n[1], 0, br.sid])
+    })
+  }
+  const dod = dodatkiDlaTrasy(t);
+  if (dod.length) out.push(...dod);
+  return out.length ? out.sort((a, b) => a[0] - b[0]) : []
 }
 function linieDodatku(e) {
   const s = new Set();
@@ -316,6 +361,7 @@ function osmZapytanie(b) {
   return `[out:json][timeout:25];(way["railway"="tram"](${s},${w},${n},${e});way["railway"="light_rail"](${s},${w},${n},${e});way["tram"="yes"](${s},${w},${n},${e}););out body geom;`
 }
 function osmDodajWay(id, tags, pts) {
+  if (tags && (tags.railway === 'platform' || tags.area === 'yes' || tags.public_transport === 'platform')) return false;   // perony (tram=yes) to nie tory
   if (osmIds.has(id) || !pts || pts.length < 2 || osmWays.length >= OSM_MAX) return false;
   const o = (tags && (tags.oneway === 'yes' || tags.oneway === '1' || tags.oneway === 'true')) ? 1 : 0;
   const p = pts.map(q => [q[0], q[1]]);
@@ -456,6 +502,61 @@ function kierunekZOsm(w, s) {
   return m(a, b) > 0.5 ? brg(a, b) : null
 }
 
+const normKat = h => ((h % 360) + 360) % 360;
+/* azymut toru na początku polilinii (kierunek jazdy tuż za zwrotnicą) */
+function kierunekNaPoczatku(p) {
+  const dl = m(p[0], p[p.length - 1]); if (dl < 3) return null;
+  const b = punktNaPolilinii(p, Math.min(12, dl * 0.5));
+  return m(p[0], b) > 0.5 ? brg(p[0], b) : null
+}
+/* kierunek jazdy po linii OSM (względem kolejności punktów): +1 zgodny, -1 przeciwny.
+   oneway=yes → kolejność punktów jest kierunkiem jazdy; inaczej podpieramy się kierunkiem najbliższego odcinka trasy
+   albo znanym dojazdem (hZnany). */
+function orientacjaWay(w, s, hZnany) {
+  const hw = kierunekZOsm(w, s); if (hw == null) return 1;
+  if (w.o) return 1;
+  const naj = najblizszyOdcinek(wayPunkt(w, s), 40), href = naj ? naj.h : hZnany;
+  if (href == null) return 1;
+  return Math.abs(dif(href, hw)) <= 90 ? 1 : -1
+}
+/* automatyczny kierunek dojazdu z OSM: kierunek jazdy toru w pobliżu zwrotnicy (oneway = kierunek jazdy).
+   Preferuje linię jednokierunkową dojeżdżającą do zwrotnicy; przy dwukierunkowych — zgodność z trasą lub poprzedni kierunek. */
+function autoKierunekZOsm(n, staryH) {
+  if (!osmDostepne()) return null;
+  const kand = [];
+  for (const w of osmWays) {
+    if (w.p.length < 2) continue;
+    const nn = wayNajblizej(w, n); if (!nn || nn.d > 15) continue;
+    const L = wayDlugosc(w), h = kierunekZOsm(w, nn.s); if (h == null) continue;
+    const przyjazd = w.o && nn.s > 30 && L - nn.s < 30, odjazd = w.o && nn.s < 30 && L - nn.s > 30;
+    kand.push({ d: nn.d, h, o: w.o, przyjazd, odjazd })
+  }
+  if (!kand.length) return null;
+  const naj = najblizszyOdcinek(n, 40), hr = naj ? naj.h : null;
+  let best = null, bs = Infinity;
+  for (const k of kand) {
+    const kierunki = k.o ? [k.h] : [k.h, (k.h + 180) % 360];
+    for (const h of kierunki) {
+      let oc = k.d + (k.o ? (k.przyjazd ? -6 : k.odjazd ? 10 : 0) : 2);
+      if (hr != null) { const r = Math.abs(dif(hr, h)); oc += r > 90 ? 1000 : r * 0.1 }
+      else if (!k.o && staryH != null) { const r = Math.abs(dif(staryH, h)); oc += r > 90 ? 20 : r * 0.02 }
+      if (oc < bs) { bs = oc; best = h }
+    }
+  }
+  return best == null ? null : normKat(best)
+}
+/* interpretacja kliknięcia przy dodawaniu odnogi z OSM (zwrotnica o położeniu n i dojeździe h):
+   - kliknięto tor prowadzący DO zwrotnicy (jednokierunkowy w stronę zwrotnicy albo z tyłu względem trasy/dojazdu)
+     → to tor dojazdowy (zwraca { typ: 'dojazd', h }),
+   - w przeciwnym razie zwraca geometrię odnogi i kierunek jazdy tuż za zwrotnicą (h). */
+function klikOdnogaOsm(n, h, q0) {
+  if (!osmDostepne()) return null;
+  const o = osmOdnoga({ n, h, b: [] }, q0); if (!o || !o.w) return null;
+  const hw = kierunekZOsm(o.w, o.sN), ori = orientacjaWay(o.w, o.sN, h);
+  if (hw != null && ori !== o.wS) return { typ: 'dojazd', h: normKat(ori > 0 ? hw : hw + 180) };
+  const hT = kierunekNaPoczatku(o.p);
+  return { typ: 'odnoga', p: o.p, h: hT, d: kierOdnogi(hT != null ? hT : h, o.p) }
+}
 /* kierunek dojazdu z linii OSM: od klikniętego miejsca wzdłuż toru do zwrotnicy; null gdy brak linii */
 function osmKierunekDojazdu(e, q) {
   const o = osmNajblizszy(q, 25); if (!o) return null;
@@ -476,7 +577,7 @@ function osmOdnoga(e, q) {
   if (p.length < 2) return null;
   p[0] = e.n.slice();
   const dl = m(p[0], p[p.length - 1]); if (dl < 15) return null;
-  return { p, d: kierOdnogi(e.h, p), h: brg(p[0], punktNaPolilinii(p, Math.min(110, dl * 0.8))) }
+  return { p, d: kierOdnogi(e.h, p), h: brg(p[0], punktNaPolilinii(p, Math.min(110, dl * 0.8))), w: o.w, sN, sK, wS: sK >= sN ? 1 : -1 }
 }
 /* LEWO/PROSTO/PRAWO odnogi: azymut kawałka toru ~110 m od zwrotnicy względem kierunku dojazdu */
 function kierOdnogi(h, p) {
@@ -487,18 +588,27 @@ function kierOdnogi(h, p) {
 function przeliczOdnogi(e) {
   e.b.forEach(b => { if (b.p.length >= 2) b.d = kierOdnogi(e.h, b.p) })
 }
-/* zmiana kierunku dojazdu: przelicza kierunki odnóg wyliczonych z geometrii */
+/* zmiana kierunku dojazdu (ręczna korekta, np. 180°): przelicza kierunki odnóg wyliczonych z geometrii */
 function zmienDojazd(e, nowyH) {
-  e.h = ((nowyH % 360) + 360) % 360;
-  przeliczOdnogi(e); zapiszDodatkowe(); paint()
+  e.h = normKat(nowyH);
+  przeliczOdnogi(e); zapiszExtra(e); paint()
 }
-/* przyciąga zwrotnicę dodatkową do najbliższej linii OSM (do 25 m) */
+/* automatyczna aktualizacja dojazdu zwrotnicy dodatkowej z kierunku jazdy OSM; zwraca true gdy zmieniono */
+function autoDojazdExtra(e) {
+  const h = autoKierunekZOsm(e.n, e.h); if (h == null) return false;
+  if (Math.abs(dif(e.h, h)) <= 0.5) return false;
+  e.h = h; przeliczOdnogi(e); return true
+}
+/* przyciąga zwrotnicę dodatkową do najbliższej linii OSM (do 25 m) i aktualizuje dojazd z OSM */
 function przysnijDoOsm() {
   const g = sel && sel.extra ? sel : null; if (!g) return;
-  const e = g.extra, o = osmDostepne() ? osmNajblizszy(e.n, 25) : null;
+  const e = g.extra;
+  if (!mozeEdytowacExtra(e)) { msg(powodBrakUprawnienExtra(e)); return }
+  const o = osmDostepne() ? osmNajblizszy(e.n, 25) : null;
   if (!o) { msg(osmDostepne() ? 'Brak linii OSM w promieniu 25 m od zwrotnicy.' : 'Linie OSM nie są wczytane — kliknij „Pobierz / odśwież linie OSM z widoku”.'); return }
   e.n = o.p.slice(); e.b.forEach(b => { b.p[0] = e.n });
-  zapiszDodatkowe(); paint(); msg('Przyciągnięto zwrotnicę do linii OSM.')
+  const zmH = autoDojazdExtra(e);
+  zapiszExtra(e); paint(); msg('Przyciągnięto zwrotnicę do linii OSM.' + (zmH ? ' Zaktualizowano dojazd z OSM.' : ''))
 }
 /* sterowanie warstwą OSM w panelu edytora */
 function osmSterowanie(panel) {
@@ -515,14 +625,113 @@ function osmSterowanie(panel) {
   panel.append(box)
 }
 
-function zapiszDodatkowe() {
-  try { localStorage.zdodatkowe = JSON.stringify(dodatki) } catch (e) {}
+/* odświeża listę grup w edytorze (zachowuje zaznaczenie) i zwrotnice wybranej trasy */
+function odswiezEdytor() {
   if (el) {
-    const id = sel && sel.extra ? sel.extra.id : null;
+    const eid = sel && sel.extra ? sel.extra.id : null, kl = sel && !sel.extra ? sel.klucz : null;
     G = groups();
-    if (id) sel = G.find(x => x.extra && x.extra.id === id) || null
+    if (eid) sel = G.find(x => x.extra && x.extra.id === eid) || null;
+    else if (kl) sel = G.find(x => x.klucz === kl) || null;
   }
   odswiezZwrotnice()
+}
+
+function zapiszDodatkowe() {
+  try { localStorage.zdodatkowe = JSON.stringify(dodatki) } catch (e) {}
+  odswiezEdytor()
+}
+
+/* ---------- wspólne dodatkowe zwrotnice (Firestore) i uprawnienia ---------- */
+const ADMIN_EMAIL = 'materialytramwaje@gmail.com';   // musi zgadzać się z firestore.rules (jestAdmin)
+const jestAdmin = () => !!(ja && ja.email && ja.email.toLowerCase() === ADMIN_EMAIL);
+const mozeBazowe = () => !!(ja && (jestAdmin() || (mojeKonto && (mojeKonto.punkty || 0) >= 5)));
+const moznaDodawacKonto = () => !!(ja && mojeKonto && (mojeKonto.zaufanie || 0) >= 0 && (mojeKonto.punkty || 0) > BLOKADA_PKT);
+const mozeDodacExtra = () => !!(ja && (jestAdmin() || (mojeKonto && ((mojeKonto.punkty || 0) >= 5 || ((mojeKonto.zaufanie || 0) >= 0 && (mojeKonto.punkty || 0) > BLOKADA_PKT)))));
+const mozeEdytowacExtra = e => {
+  if (!dodatkiGlobalne.some(g => g.id === e.id)) return true;   // lokalna: zawsze można
+  if (!ja) return false;
+  return jestAdmin() || (mojeKonto && (mojeKonto.punkty || 0) >= 5) || (e.autor === ja.uid && moznaDodawacKonto())
+};
+const mozeUsunacExtra = e => {
+  if (!dodatkiGlobalne.some(g => g.id === e.id)) return true;
+  if (!ja) return false;
+  return jestAdmin() || (mojeKonto && (mojeKonto.punkty || 0) >= 5) || e.autor === ja.uid
+};
+function powodBrakUprawnienExtra(e) {
+  if (!FB) return 'Społeczność nieaktywna (uzupełnij firebase-config.js).';
+  if (!ja) return 'Zaloguj się, aby edytować wspólną zwrotnicę.';
+  if (dodatkiGlobalne.some(g => g.id === e.id)) return 'Tę wspólną zwrotnicę mogą edytować jej autor, administrator i osoby z co najmniej 5 pkt.';
+  return 'Brak uprawnień.'
+}
+function powodBrakUprawnienBazowe() {
+  if (!FB) return 'Społeczność nieaktywna (uzupełnij firebase-config.js).';
+  if (!ja) return 'Zaloguj się — edycja i usuwanie zwrotnic bazowych są dostępne dla administratora i użytkowników z co najmniej 5 pkt.';
+  return 'Edycja i usuwanie zwrotnic bazowych są dostępne dla administratora i użytkowników z co najmniej 5 pkt.'
+}
+
+/* dane dodatkowej zwrotnicy do Firestore (bez pól null/undefined) */
+function daneExtraDoChmury(e) {
+  return {
+    id: e.id, n: [Number(e.n[0]), Number(e.n[1])], h: Number(normKat(e.h)), def: e.def,
+    // Firestore nie obsługuje zagnieżdżonych tablic — geometria jest płaska w bazie.
+    b: e.b.map(br => ({ d: br.d, p: br.p.flatMap(p => [Number(p[0]), Number(p[1])]) })),
+    linie: e.linie.map(String)
+  }
+}
+/* zapis zwrotnicy dodatkowej: wspólna → aktualizacja w Firestore, lokalna → tylko localStorage */
+function zapiszExtra(e) {
+  const globalna = dodatkiGlobalne.some(g => g.id === e.id);
+  if (globalna && !mozeEdytowacExtra(e)) { msg(powodBrakUprawnienExtra(e)); return }
+  zapiszDodatkowe();
+  if (!globalna || !FB || !ja) return;
+  FB.db.collection('zwrotniceDodatkowe').doc(e.id).update(Object.assign(daneExtraDoChmury(e), { zmieniono: firebase.firestore.FieldValue.serverTimestamp() }))
+    .catch(err => msg('Nie udało się zapisać zwrotnicy we wspólnej bazie: ' + bladTekst(err)))
+}
+/* publikuje lokalną zwrotnicę dodatkową we wspólnej bazie (widoczna dla wszystkich zalogowanych) */
+async function opublikujExtra(e) {
+  if (!FB || !ja) { msg(powodBrakUprawnienExtra(e)); return }
+  if (!mozeDodacExtra()) { msg(powodBrakUprawnienExtra(e)); return }
+  if (dodatkiGlobalne.some(g => g.id === e.id)) return;
+  try {
+    await FB.db.collection('zwrotniceDodatkowe').doc(e.id).set(Object.assign(daneExtraDoChmury(e), {
+      autor: ja.uid, autorNazwa: (ja.nazwa || 'Motorniczy').slice(0, 80),
+      utworzono: firebase.firestore.FieldValue.serverTimestamp(), zmieniono: firebase.firestore.FieldValue.serverTimestamp()
+    }));
+    dodatki = dodatki.filter(x => x.id !== e.id); zapiszDodatkowe(); paint();
+    msg('Zwrotnica opublikowana — widzą ją wszyscy zalogowani użytkownicy.')
+  } catch (err) { msg('Nie udało się opublikować zwrotnicy: ' + bladTekst(err)) }
+}
+/* dodanie nowej zwrotnicy: od razu wspólna, jeśli zalogowany i ma uprawnienia; inaczej lokalna */
+function dodajNowaExtra(e) {
+  dodatki.push(e); tryb = null; zapiszDodatkowe();
+  sel = G.find(x => x.extra && x.extra.id === e.id) || null;
+  if (!FB || !ja || !mozeDodacExtra()) return 'lokalna';
+  const dane = Object.assign(daneExtraDoChmury(e), {
+    autor: ja.uid, autorNazwa: (ja.nazwa || 'Motorniczy').slice(0, 80),
+    utworzono: firebase.firestore.FieldValue.serverTimestamp(), zmieniono: firebase.firestore.FieldValue.serverTimestamp()
+  });
+  FB.db.collection('zwrotniceDodatkowe').doc(e.id).set(dane).then(() => {
+    if (dodatki.some(x => x.id === e.id)) { dodatki = dodatki.filter(x => x.id !== e.id); zapiszDodatkowe(); paint() }
+  }).catch(err => msg('Zapisano tylko lokalnie — nie udało się dodać do wspólnej bazy: ' + bladTekst(err)));
+  return 'wspolna'
+}
+/* usunięcie zwrotnicy dodatkowej (lokalnej albo wspólnej) */
+function usunExtra(e) {
+  if (!mozeUsunacExtra(e)) { msg(powodBrakUprawnienExtra(e)); return }
+  const globalna = dodatkiGlobalne.some(g => g.id === e.id);
+  if (globalna) {
+    dodatkiGlobalne = dodatkiGlobalne.filter(g => g.id !== e.id);
+    sel = null; tryb = null; odswiezEdytor(); paint();
+    if (FB && ja) FB.db.collection('zwrotniceDodatkowe').doc(e.id).delete().catch(err => {
+      if (!dodatkiGlobalne.some(g => g.id === e.id)) { dodatkiGlobalne = dodatkiGlobalne.concat([e]); odswiezEdytor(); paint() }
+      msg('Nie udało się usunąć zwrotnicy ze wspólnej bazy: ' + bladTekst(err))
+    });
+    msg('Usunięto dodatkową zwrotnicę (wspólną).')
+  } else {
+    dodatki = dodatki.filter(x => x.id !== e.id);
+    sel = null; tryb = null; zapiszDodatkowe(); paint();
+    msg('Usunięto dodatkową zwrotnicę.')
+  }
 }
 
 function eksportujDodatkowe() {
@@ -563,45 +772,85 @@ function klikNaMapie(ev) {
     const o = osmDostepne() ? osmNajblizszy(q0, 18) : null;
     if (o) {
       zOsm = true; q = o.p.slice();
-      const hOsm = kierunekZOsm(o.w, wayS(o.w, o.j, o.f)), naj = najblizszyOdcinek(q, 40);
-      if (hOsm == null) h = naj ? naj.h : 0;
-      else if (naj && Math.abs(dif(hOsm, naj.h)) > 90) h = (hOsm + 180) % 360;   // np. kliknięto odnogę wychodzącą ze zwrotnicy
-      else h = hOsm
+      const hAuto = autoKierunekZOsm(q, null);
+      if (hAuto != null) h = hAuto;
+      else {
+        const hOsm = kierunekZOsm(o.w, wayS(o.w, o.j, o.f)), naj = najblizszyOdcinek(q, 40);
+        if (hOsm == null) h = naj ? naj.h : 0;
+        else if (naj && Math.abs(dif(hOsm, naj.h)) > 90) h = (hOsm + 180) % 360;
+        else h = hOsm
+      }
     } else { const naj = najblizszyOdcinek(q0, 40); h = naj ? naj.h : 0 }
-    const e = { id: nowyIdDodatku(), n: q, h, def: 'PROSTO', b: [], linie: liniePrzyPunkcie(q, h) };
-    dodatki.push(e); tryb = null; zapiszDodatkowe(); G = groups();
-    sel = G.find(x => x.extra && x.extra.id === e.id) || null;
+    const e = { id: nowyIdDodatku(), n: q, h: normKat(h), def: 'PROSTO', b: [], linie: liniePrzyPunkcie(q, h) };
+    const gdzie = dodajNowaExtra(e);
     paint();
     if (el && map && map.hasLayer(el)) osmZapewnij(bboxWokol(q, 0.004));
-    msg(zOsm ? 'Dodano zwrotnicę na linii OSM. Ustaw dojazd i dodaj odnogi, klikając linie OSM.' : 'Dodano zwrotnicę. Dodaj odnogi i sprawdź dojazd.')
+    msg((zOsm ? 'Dodano zwrotnicę na linii OSM.' : 'Dodano zwrotnicę.') + (gdzie === 'wspolna' ? ' Zapisano we wspólnej bazie — zobaczą ją wszyscy zalogowani.' : ' Zapisano lokalnie.') + ' Dodaj odnogi (klikając linie OSM) i sprawdź dojazd.')
   } else if (tryb === 'odnoga') {
-    const g = sel && sel.extra ? sel : null; if (!g) { tryb = null; paint(); return }
-    const e = g.extra, o = osmDostepne() ? osmOdnoga(e, q0) : null;
-    if (o) {
-      const istn = e.b.findIndex(b => b.d === o.d), pierwsza = e.b.length === 0;
-      if (istn < 0 && e.b.length >= 8) { msg('Zwrotnica może mieć najwyżej 8 odnóg — usuń zbędną.'); return }
-      if (istn >= 0) e.b[istn] = { d: o.d, p: o.p }; else e.b.push({ d: o.d, p: o.p });
-      if (pierwsza) e.def = o.d;
-      tryb = null; zapiszDodatkowe(); paint();
-      msg(`${istn >= 0 ? 'Zaktualizowano' : 'Dodano'} odnogę ${o.d} z linii OSM${pierwsza ? ' (domyślny kierunek: ' + o.d + ')' : ''}.`)
+    if (sel && sel.extra) {
+      const e = sel.extra;
+      if (!mozeEdytowacExtra(e)) { tryb = null; paint(); msg(powodBrakUprawnienExtra(e)); return }
+      const k = klikOdnogaOsm(e.n, e.h, q0);
+      if (k) {
+        if (k.typ === 'dojazd') { tryb = null; e.h = k.h; przeliczOdnogi(e); zapiszExtra(e); paint(); msg('Kliknięto tor dojazdowy — ustawiono kierunek dojazdu z OSM (kierunki odnóg przeliczone).'); return }
+        if (k.h != null && Math.abs(dif(e.h, k.h)) > 0.5) { e.h = normKat(k.h); przeliczOdnogi(e) }
+        const d = kierOdnogi(e.h, k.p), istn = e.b.findIndex(b => b.d === d), pierwsza = e.b.length === 0;
+        if (istn < 0 && e.b.length >= 8) { msg('Zwrotnica może mieć najwyżej 8 odnóg — usuń zbędną.'); return }
+        if (istn >= 0) e.b[istn] = { d, p: k.p }; else e.b.push({ d, p: k.p });
+        if (pierwsza) e.def = d;
+        tryb = null; zapiszExtra(e); paint();
+        msg(`${istn >= 0 ? 'Zaktualizowano' : 'Dodano'} odnogę ${d} z linii OSM${pierwsza ? ' (domyślny kierunek: ' + d + ')' : ''}.`)
+      } else {
+        if (m(q0, e.n) < 5) { msg('Kliknij dalej od zwrotnicy albo na linię OSM.'); return }
+        if (e.b.length >= 8) { msg('Zwrotnica może mieć najwyżej 8 odnóg — usuń zbędną.'); return }
+        const kat = brg(e.n, q0), dl = Math.max(80, Math.min(250, Math.round(m(e.n, q0) / 10) * 10)), kier = kierZGeometrii(e.h, kat), pierwsza = e.b.length === 0;
+        e.b.push({ d: kier, p: liniaOdnogi(e.n, q0, dl) });
+        if (pierwsza) e.def = kier;
+        tryb = null; zapiszExtra(e); paint(); msg(`Dodano odnogę (${kier}) — bez linii OSM w pobliżu.`)
+      }
+      return
+    }
+    if (!sel || !sel.klucz) { tryb = null; paint(); return }
+    if (!mozeBazowe()) { tryb = null; paint(); msg(powodBrakUprawnienBazowe()); return }
+    const ov = nakladkaGrupy(sel); if (!ov) { tryb = null; paint(); return }
+    if (ov.b.length >= 16) { msg('Ta zwrotnica ma już najwięcej odnóg (16).'); return }
+    const k = klikOdnogaOsm(ov.n, ov.h, q0);
+    if (k) {
+      if (k.typ === 'dojazd') { tryb = null; ov.h = k.h; zapiszBazowa(ov); msg('Kliknięto tor dojazdowy — ustawiono kierunek dojazdu z OSM.'); return }
+      if (k.h != null && Math.abs(dif(ov.h, k.h)) > 0.5) ov.h = normKat(k.h);
+      const d = kierOdnogi(ov.h, k.p);
+      ov.b.push({ sid: 'b' + nowyIdDodatku(), def: d, p: k.p, linie: liniePrzyPunkcie(ov.n, ov.h) });
+      tryb = null; zapiszBazowa(ov); msg(`Dodano odnogę ${d} z linii OSM (domyślny kierunek: ${d}).`)
     } else {
-      if (m(q0, e.n) < 5) { msg('Kliknij dalej od zwrotnicy albo na linię OSM.'); return }
-      if (e.b.length >= 8) { msg('Zwrotnica może mieć najwyżej 8 odnóg — usuń zbędną.'); return }
-      const kat = brg(e.n, q0), d = Math.max(80, Math.min(250, Math.round(m(e.n, q0) / 10) * 10)), kier = kierZGeometrii(e.h, kat), pierwsza = e.b.length === 0;
-      e.b.push({ d: kier, p: liniaOdnogi(e.n, q0, d) });
-      if (pierwsza) e.def = kier;
-      tryb = null; zapiszDodatkowe(); paint(); msg(`Dodano odnogę (${kier}) — bez linii OSM w pobliżu.`)
+      if (m(q0, ov.n) < 5) { msg('Kliknij dalej od zwrotnicy albo na linię OSM.'); return }
+      const kat = brg(ov.n, q0), dl = Math.max(80, Math.min(250, Math.round(m(ov.n, q0) / 10) * 10)), d = kierZGeometrii(ov.h, kat);
+      ov.b.push({ sid: 'b' + nowyIdDodatku(), def: d, p: liniaOdnogi(ov.n, q0, dl), linie: liniePrzyPunkcie(ov.n, ov.h) });
+      tryb = null; zapiszBazowa(ov); msg(`Dodano odnogę (${d}) — bez linii OSM w pobliżu.`)
     }
   } else if (tryb === 'dojazd') {
-    const e = sel && sel.extra ? sel.extra : null; if (!e) { tryb = null; paint(); return }
-    const hOsm = osmDostepne() ? osmKierunekDojazdu(e, q0) : null;
-    if (hOsm != null) { tryb = null; zmienDojazd(e, hOsm); msg('Ustawiono kierunek dojazdu z linii OSM (kierunki odnóg przeliczone).') }
-    else if (m(q0, e.n) < 5) msg('Kliknij dalej od zwrotnicy albo na linię OSM.')
-    else { tryb = null; zmienDojazd(e, brg(q0, e.n)); msg('Ustawiono kierunek dojazdu (bez linii OSM w pobliżu).') }
+    if (sel && sel.extra) {
+      const e = sel.extra;
+      if (!mozeEdytowacExtra(e)) { tryb = null; paint(); msg(powodBrakUprawnienExtra(e)); return }
+      const hOsm = osmDostepne() ? osmKierunekDojazdu(e, q0) : null;
+      if (hOsm != null) { tryb = null; zmienDojazd(e, hOsm); msg('Ustawiono kierunek dojazdu z linii OSM (kierunki odnóg przeliczone).') }
+      else if (m(q0, e.n) < 5) msg('Kliknij dalej od zwrotnicy albo na linię OSM.')
+      else { tryb = null; zmienDojazd(e, brg(q0, e.n)); msg('Ustawiono kierunek dojazdu (bez linii OSM w pobliżu).') }
+      return
+    }
+    if (!sel || !sel.klucz) { tryb = null; paint(); return }
+    if (!mozeBazowe()) { tryb = null; paint(); msg(powodBrakUprawnienBazowe()); return }
+    const ov = nakladkaGrupy(sel); if (!ov) { tryb = null; paint(); return }
+    const hOsm = osmDostepne() ? osmKierunekDojazdu({ n: ov.n }, q0) : null;
+    if (hOsm != null) { tryb = null; ov.h = normKat(hOsm); zapiszBazowa(ov); msg('Ustawiono kierunek dojazdu z linii OSM.') }
+    else if (m(q0, ov.n) < 5) msg('Kliknij dalej od zwrotnicy albo na linię OSM.')
+    else { tryb = null; ov.h = normKat(brg(q0, ov.n)); zapiszBazowa(ov); msg('Ustawiono kierunek dojazdu (bez linii OSM w pobliżu).') }
   }
 }
 
-function groups() {
+const kluczBazy = sids => sids.slice().sort().join('|');
+
+/* surowe grupy zwrotnic bazowych z danych tras (klucz grupy = posortowane sidy) */
+function zbudujGrupyBazowe() {
   const g = [];
   T.forEach(t => {
     const P = t[3]; let c = [0]; for (let j = 1; j < P.length; j++) c.push(c[j - 1] + m(P[j - 1], P[j]));
@@ -611,11 +860,100 @@ function groups() {
       let b = x.b[s[5]]; if (!b) { const line = [n]; for (let d = 8; d <= 80; d += 8) line.push(at(s[0] + d)); b = x.b[s[5]] = { s, line, l: new Set() } } b.l.add(t[0])
     })
   });
-  dodatki.forEach(e => {
+  g.forEach(x => { x.klucz = kluczBazy(Object.keys(x.b)) });
+  grupyBazowe = g.map(x => ({ klucz: x.klucz, n: x.n, h: x.h, b: x.b }));
+  sidDoGrupy = {};
+  g.forEach(x => Object.keys(x.b).forEach(sid => { sidDoGrupy[sid] = x.klucz }));
+  return g
+}
+
+function groups() {
+  const g = [];
+  zbudujGrupyBazowe().forEach(x => {
+    const ov = zmianyBaz[x.klucz];
+    if (!ov) { g.push(x); return }
+    if (ov.usunieta) return;
+    const y = { n: ov.n.slice(), h: ov.h, b: {}, klucz: x.klucz, ov };
+    ov.b.forEach(br => {
+      const stara = x.b[br.sid];
+      const s = [stara ? stara.s[0] : 0, br.def, ov.n[0], ov.n[1], 0, br.sid];
+      y.b[br.sid] = { s, line: br.p.map(p => p.slice()), l: new Set(br.linie) }
+    });
+    g.push(y)
+  });
+  dodatkiWszystkie().forEach(e => {
     const sid = sidDodatku(e), line = e.b.length ? e.b[0].p : [e.n];
     g.push({ n: e.n, h: e.h, extra: e, b: { [sid]: { s: [0, e.def, e.n[0], e.n[1], 0, sid], line, l: new Set(e.linie) } } })
   });
   return g
+}
+
+/* ---------- wspólne zmiany zwrotnic bazowych (nakładki; administrator i użytkownicy z +5 pkt) ---------- */
+function poprawnaBazowa(o) {
+  if (!o || typeof o !== 'object') return false;
+  if (typeof o.klucz !== 'string' || !o.klucz || o.klucz.length > 1500) return false;
+  if (!poprawnyPunkt(o.n) || typeof o.h !== 'number' || !isFinite(o.h)) return false;
+  if (typeof o.usunieta !== 'boolean') return false;
+  if (!Array.isArray(o.b) || o.b.length > 16) return false;
+  for (const br of o.b) {
+    if (!br || typeof br.sid !== 'string' || !br.sid || br.sid.length > 120) return false;
+    if (!poprawnyKier(br.def)) return false;
+    if (!Array.isArray(br.p) || br.p.length < 2 || br.p.length > 40 || !br.p.every(poprawnyPunkt)) return false;
+    if (!Array.isArray(br.linie) || br.linie.length > 40 || !br.linie.every(x => typeof x === 'string' && x.length <= 4)) return false
+  }
+  return true
+}
+const fidGrupy = klucz => 'g' + fidOf(klucz);
+function przebudujBazSid() {
+  const bs = {};
+  for (const k in zmianyBaz) {
+    const ov = zmianyBaz[k]; if (!ov || ov.usunieta) continue;
+    ov.b.forEach(br => { bs[br.sid] = { def: br.def, sid: br.sid, ov, br } })
+  }
+  bazSid = bs
+}
+/* nakładka na grupę bazową: istniejąca (z Firestore / zapisana lokalnie) albo nowa z surowej grupy (jeszcze niezapisana) */
+function nakladkaGrupy(g) {
+  if (zmianyBaz[g.klucz]) return zmianyBaz[g.klucz];
+  const raw = grupyBazowe.find(x => x.klucz === g.klucz); if (!raw) return null;
+  return {
+    id: fidGrupy(raw.klucz), klucz: raw.klucz, usunieta: false, n: raw.n.slice(), h: normKat(raw.h),
+    b: Object.keys(raw.b).map(sid => {
+      const br = raw.b[sid];
+      return { sid, def: br.s[1], p: br.line.map(p => p.slice()), linie: [...br.l].map(String).sort((a, b) => a - b) }
+    })
+  }
+}
+/* zapis nakładki: od razu lokalnie + Firestore (widoczne dla wszystkich zalogowanych) */
+function zapiszBazowa(ov) {
+  ov.autor = ja ? ja.uid : null; ov.autorNazwa = ja ? (ja.nazwa || 'Motorniczy').slice(0, 80) : '';
+  zmianyBaz[ov.klucz] = ov; przebudujBazSid(); odswiezEdytor();
+  if (el && map && map.hasLayer(el)) paint();
+  if (FB && ja) {
+    const dane = {
+      klucz: ov.klucz, usunieta: !!ov.usunieta, n: [Number(ov.n[0]), Number(ov.n[1])], h: Number(normKat(ov.h)),
+      // Firestore nie obsługuje zagnieżdżonych tablic — geometria jest płaska w bazie.
+      b: ov.b.map(br => ({ sid: br.sid, def: br.def, p: br.p.flatMap(p => [Number(p[0]), Number(p[1])]), linie: br.linie.map(String) })),
+      autor: ja.uid, autorNazwa: (ja.nazwa || 'Motorniczy').slice(0, 80), zmieniono: firebase.firestore.FieldValue.serverTimestamp()
+    };
+    FB.db.collection('zwrotniceBazowe').doc(ov.id || fidGrupy(ov.klucz)).set(dane)
+      .catch(e => msg('Nie udało się zapisać zmiany zwrotnicy bazowej: ' + bladTekst(e)))
+  }
+}
+function usunBazowa(g) {
+  const ov = nakladkaGrupy(g); if (!ov) return;
+  ov.usunieta = true; ov.b = [];
+  zapiszBazowa(ov)
+}
+function przywrocBazowa(klucz) {
+  const ov = zmianyBaz[klucz]; if (!ov) return;
+  if (!mozeBazowe()) { msg(powodBrakUprawnienBazowe()); return }
+  delete zmianyBaz[klucz]; przebudujBazSid(); odswiezEdytor(); if (el && map && map.hasLayer(el)) paint();
+  if (FB && ja) FB.db.collection('zwrotniceBazowe').doc(ov.id || fidGrupy(klucz)).delete().catch(e => {
+    zmianyBaz[klucz] = ov; przebudujBazSid(); odswiezEdytor(); if (el && map && map.hasLayer(el)) paint();
+    msg('Nie udało się przywrócić zwrotnicy: ' + bladTekst(e))
+  });
+  msg('Przywrócono zwrotnicę bazową z danych tras.')
 }
 
 /* pomocnicze do budowy panelu (bez wstawiania danych użytkownika przez innerHTML) */
@@ -640,91 +978,199 @@ function paint() {
 }
 
 function paintLista(panel) {
-  panel.append(akapit(`Wybierz niebieski punkt na mapie (${G.length} zwrotnic). Pomarańczowe to Twoje dodatkowe zwrotnice (${dodatki.length}).`));
+  const lok = dodatki.filter(e => !dodatkiGlobalne.some(g => g.id === e.id)).length;
+  panel.append(akapit(`Wybierz niebieski punkt na mapie (${G.length} zwrotnic). Pomarańczowe to zwrotnice dodatkowe: wspólne (${dodatkiGlobalne.length}) i lokalne (${lok}).`));
   G.forEach(x => L.circleMarker(x.n, { radius: 9, color: '#000', weight: 2, fillColor: x.extra ? KOL_DOD : '#1e6fd9', fillOpacity: 1, bubblingMouseEvents: false }).on('click', () => wybierz(x)).addTo(el));
   if (tryb === 'punkt') {
-    panel.append(akapit('Kliknij na mapie miejsce, w którym jest zwrotnica. Jeśli w pobliżu jest linia OSM (fioletowa), punkt zostanie do niej przyciągnięty, a kierunek dojazdu wzięty z toru.', 'sub'));
+    panel.append(akapit('Kliknij na mapie miejsce, w którym jest zwrotnica. Jeśli w pobliżu jest linia OSM (fioletowa), punkt zostanie do niej przyciągnięty, a kierunek dojazdu wzięty z kierunku jazdy toru.', 'sub'));
     panel.append(wiersz(przycisk('Anuluj', () => { tryb = null; paint() })))
   } else {
     panel.append(wiersz(przycisk('➕ Dodaj zwrotnicę (kliknij na mapie)', () => { sel = null; tryb = 'punkt'; paint() })))
   }
-  panel.append(akapit('Dodatkowa zwrotnica działa na wybranej trasie, gdy trasa przechodzi w tym samym kierunku w promieniu 25 m i nie ma tam własnej zwrotnicy. Zapisuje się w tej przeglądarce.', 'sub'));
+  panel.append(akapit('Dodatkowa zwrotnica działa na wybranej trasie, gdy trasa przechodzi w tym samym kierunku w promieniu 25 m i nie ma tam własnej zwrotnicy. Zalogowani użytkownicy zapisują ją we wspólnej bazie (widoczna dla wszystkich); bez logowania — tylko w tej przeglądarce.', 'sub'));
   panel.append(wiersz(
     przycisk('⬇ Eksportuj dodatkowe', eksportujDodatkowe),
     przycisk('⬆ Wczytaj dodatkowe', wczytajDodatkowe)
   ));
   osmSterowanie(panel);
-  if (dodatki.length) {
-    dodatki.forEach((e, k) => {
+  if (FB && ja) {
+    panel.append(akapit(mozeBazowe()
+      ? 'Masz uprawnienia edycji zwrotnic bazowych (administrator / co najmniej 5 pkt): możesz je przesuwać, zmieniać dojazd i odnogi, ustawiać domyślny kierunek i usuwać — zmiany widzą wszyscy zalogowani.'
+      : 'Zwrotnice bazowe (niebieskie) możesz poprawiać kierunkiem (cichy test). Przesuwanie, dodawanie odnóg, zmiana dojazdu i usuwanie są dostępne dla administratora i użytkowników z co najmniej 5 pkt.', 'sub'))
+  } else if (FB) panel.append(akapit('Zaloguj się, aby dodawać wspólne zwrotnice dodatkowe i edytować zwrotnice bazowe (administrator / co najmniej 5 pkt).', 'sub'));
+  const wszystkie = dodatkiGlobalne.concat(dodatki.filter(e => !dodatkiGlobalne.some(g => g.id === e.id)));
+  if (wszystkie.length) {
+    wszystkie.forEach((e, k) => {
       const r = document.createElement('div'); r.className = 'row'; r.style.marginTop = '6px';
       const opis = document.createElement('span'); opis.className = 'sub'; opis.style.cssText = 'flex:1;text-align:left;margin:0';
-      opis.textContent = `Dodatkowa ${k + 1}: ${e.def}, linie ${e.linie.length ? e.linie.join(', ') : 'wszystkie'}, odnogi: ${e.b.length}`;
+      const wspolna = dodatkiGlobalne.some(g => g.id === e.id);
+      opis.textContent = `Dodatkowa ${k + 1} (${wspolna ? 'wspólna' : 'lokalna'}): ${e.def}, linie ${e.linie.length ? e.linie.join(', ') : 'wszystkie'}, odnogi: ${e.b.length}`;
       r.append(opis, przycisk('Pokaż', () => { const g = G.find(x => x.extra && x.extra.id === e.id); if (g) wybierz(g) }));
       panel.append(r)
     })
+  }
+  if (mozeBazowe()) {
+    const usuniete = grupyBazowe.filter(x => zmianyBaz[x.klucz] && zmianyBaz[x.klucz].usunieta);
+    if (usuniete.length) {
+      panel.append(akapit(`Usunięte zwrotnice bazowe (${usuniete.length}) — możesz je przywrócić:`, 'sub'));
+      usuniete.forEach(x => {
+        const r = document.createElement('div'); r.className = 'row'; r.style.marginTop = '6px';
+        const opis = document.createElement('span'); opis.className = 'sub'; opis.style.cssText = 'flex:1;text-align:left;margin:0';
+        const lin = [...new Set(Object.values(x.b).flatMap(br => [...br.l]))].sort((a, b) => a - b);
+        opis.textContent = `Usunięta: linie ${lin.join(', ') || '—'}, odnóg: ${Object.keys(x.b).length}`;
+        r.append(opis, przycisk('Przywróć', () => { if (confirm('Przywrócić tę zwrotnicę bazową z danych tras?')) przywrocBazowa(x.klucz) }));
+        panel.append(r)
+      })
+    }
   }
 }
 
 function paintGrupa(panel, g) {
   const B = Object.values(g.b).sort((a, b) => dif(g.h, brg(g.n, a.line[Math.min(5, a.line.length - 1)])) - dif(g.h, brg(g.n, b.line[Math.min(5, b.line.length - 1)])));
   L.polyline([punktPrzed(g.n, g.h, 25), g.n], { color: '#000', weight: 6, dashArray: '6 8', interactive: false }).addTo(el);
-  panel.append(akapit('Przerywana linia to dojazd. Odnogi od lewej do prawej:'));
   B.forEach((b, k) => {
     const d = sig(b.s); L.polyline(b.line, { color: COL[d], weight: 8, interactive: false }).addTo(el);
-    L.marker(b.line[Math.min(9, b.line.length - 1)], { interactive: false, icon: L.divIcon({ className: '', html: `<b style="background:#fff;color:#000;border:2px solid #000;border-radius:12px;padding:2px 7px">${k + 1}</b>` }) }).addTo(el);
-    panel.append(akapit(`Odnoga ${k + 1} (linie ${[...b.l].join(', ') || '—'})`));
+    L.marker(b.line[Math.min(9, b.line.length - 1)], { interactive: false, icon: L.divIcon({ className: '', html: `<b style="background:#fff;color:#000;border:2px solid #000;border-radius:12px;padding:2px 7px">${k + 1}</b>` }) }).addTo(el)
+  });
+  if (mozeBazowe()) { paintBazowaEdytor(panel, g, B); return }
+  panel.append(akapit('Przerywana linia to dojazd. Odnogi od lewej do prawej:'));
+  B.forEach((b, k) => {
+    const d = sig(b.s), linie = b.l && b.l.size ? [...b.l].map(String).sort((a, c) => Number(a) - Number(c)).join(', ') : '—';
+    panel.append(akapit(`Odnoga ${k + 1} (linie ${linie})`));
     panel.append(wiersz(...KIER.map(v => przycisk(v, () => ustawFix(b.s, v), v === d ? v : ''))))
   });
+  panel.append(akapit(FB && ja ? 'Zmiana kierunku działa jak w widoku jazdy: lokalnie od razu + cichy test w społeczności (na postoju). ' + powodBrakUprawnienBazowe() : powodBrakUprawnienBazowe(), 'sub'));
   panel.append(wiersz(przycisk('Wszystkie zwrotnice', () => { sel = null; tryb = null; paint() })))
 }
 
-function paintDodatek(panel, g) {
-  const e = g.extra;
-  L.polyline([punktPrzed(e.n, e.h, 25), e.n], { color: '#000', weight: 6, dashArray: '6 8', interactive: false }).addTo(el);
-  e.b.forEach((b, k) => {
-    L.polyline(b.p, { color: COL[b.d], weight: 8, interactive: false }).addTo(el);
-    L.marker(b.p[b.p.length - 1], { interactive: false, icon: L.divIcon({ className: '', html: `<b style="background:#fff;color:#000;border:2px solid #000;border-radius:12px;padding:2px 7px">${k + 1}</b>` }) }).addTo(el)
-  });
-  L.marker(e.n, {
+/* panel edycji zwrotnicy bazowej dla administratora i użytkowników z +5 pkt */
+function paintBazowaEdytor(panel, g, B) {
+  const ov = nakladkaGrupy(g); if (!ov) return;
+  const edytuj = (fn, komunikat) => { fn(); zapiszBazowa(ov); if (komunikat) msg(komunikat) };
+  L.marker(ov.n, {
     draggable: true, zIndexOffset: 1000,
-    icon: L.divIcon({ className: '', html: `<b style="display:block;width:18px;height:18px;background:${KOL_DOD};border:2px solid #000;border-radius:50%"></b>`, iconSize: [18, 18], iconAnchor: [9, 9] })
+    icon: L.divIcon({ className: '', html: '<b style="display:block;width:18px;height:18px;background:#1e6fd9;border:2px solid #000;border-radius:50%"></b>', iconSize: [18, 18], iconAnchor: [9, 9] })
   }).on('dragend', ev => {
-    const p = ev.target.getLatLng(); e.n = [p.lat, p.lng];
-    let zOsm = false;
-    if (osmDostepne()) { const o = osmNajblizszy(e.n, 12); if (o) { e.n = o.p.slice(); zOsm = true } }
-    e.b.forEach(b => { b.p[0] = e.n });
-    zapiszDodatkowe(); paint(); msg(zOsm ? 'Przesunięto zwrotnicę (przyciągnięto do linii OSM).' : 'Przesunięto zwrotnicę.')
+    const p = ev.target.getLatLng(); ov.n = [p.lat, p.lng]; let zOsm = false, zmH = false;
+    if (osmDostepne()) { const o = osmNajblizszy(ov.n, 12); if (o) { ov.n = o.p.slice(); zOsm = true } }
+    ov.b.forEach(br => { br.p[0] = ov.n });
+    if (zOsm) { const h = autoKierunekZOsm(ov.n, ov.h); if (h != null && Math.abs(dif(ov.h, h)) > 0.5) { ov.h = h; zmH = true } }
+    zapiszBazowa(ov); msg((zOsm ? 'Przesunięto zwrotnicę (przyciągnięto do linii OSM).' : 'Przesunięto zwrotnicę.') + (zmH ? ' Zaktualizowano dojazd z OSM.' : ''))
   }).addTo(el);
 
-  panel.append(akapit('Twoja zwrotnica dodatkowa', 'sub'));
-  panel.append(akapit('Przeciągnij pomarańczowy punkt, aby poprawić położenie (przyciąga się do linii OSM). Czarny przerywany odcinek to dojazd (kierunek jazdy). Fioletowe linie to tory tramwajowe z OpenStreetMap.', 'sub'));
+  panel.append(akapit('Zwrotnica bazowa — edycja wspólna (administrator / +5 pkt). Zmiany widzą wszyscy zalogowani od razu.', 'sub'));
+  panel.append(akapit('Przeciągnij niebieski punkt, aby poprawić położenie (przyciąga się do linii OSM i bierze stamtąd kierunek dojazdu). Czarny przerywany odcinek to dojazd. Fioletowe linie to tory tramwajowe z OpenStreetMap.', 'sub'));
+  const hAuto = osmDostepne() ? autoKierunekZOsm(ov.n, ov.h) : null;
   panel.append(wiersz(
-    przycisk('↺ Obróć −15°', () => zmienDojazd(e, e.h + 345)),
-    przycisk('↻ Obróć +15°', () => zmienDojazd(e, e.h + 15)),
-    przycisk('⇄ 180°', () => zmienDojazd(e, e.h + 180))
+    przycisk('📌 Przyciągnij do linii OSM', () => {
+      const o = osmDostepne() ? osmNajblizszy(ov.n, 25) : null;
+      if (!o) { msg(osmDostepne() ? 'Brak linii OSM w promieniu 25 m od zwrotnicy.' : 'Linie OSM nie są wczytane — kliknij „Pobierz / odśwież linie OSM z widoku”.'); return }
+      ov.n = o.p.slice(); ov.b.forEach(br => { br.p[0] = ov.n });
+      const h = autoKierunekZOsm(ov.n, ov.h); let zmH = false;
+      if (h != null && Math.abs(dif(ov.h, h)) > 0.5) { ov.h = h; zmH = true }
+      zapiszBazowa(ov); msg('Przyciągnięto zwrotnicę do linii OSM.' + (zmH ? ' Zaktualizowano dojazd z OSM.' : ''))
+    }),
+    przycisk('⇄ 180°', () => edytuj(() => { ov.h = normKat(ov.h + 180) }, 'Zmieniono kierunek dojazdu o 180°.'))
   ));
-  panel.append(wiersz(
-    przycisk('📌 Przyciągnij do linii OSM', przysnijDoOsm),
-    przycisk('🔄 Przelicz odnogi', () => { przeliczOdnogi(e); zapiszDodatkowe(); paint(); msg('Przeliczono kierunki odnóg z geometrii.') })
-  ));
+  if (hAuto != null) panel.append(wiersz(przycisk(`🧭 Ustaw dojazd z OSM (${Math.round(hAuto)}°)`, () => edytuj(() => { ov.h = hAuto }, 'Ustawiono kierunek dojazdu z kierunku jazdy toru w OSM.'))));
   if (tryb === 'dojazd') {
     panel.append(akapit('Kliknij na mapie linię OSM (albo dowolny punkt), od którego tramwaj podjeżdża do zwrotnicy — kierunek zostanie wzięty z linii.', 'sub'));
     panel.append(wiersz(przycisk('Anuluj', () => { tryb = null; paint() })))
   } else panel.append(wiersz(przycisk('🎯 Kliknij skąd nadjeżdża (dojazd)', () => { tryb = 'dojazd'; paint() })));
 
+  panel.append(akapit(`Odnogi (${ov.b.length}) — kolor oznacza obowiązujący kierunek, przyciski ustawiają domyślny kierunek dla wszystkich:`));
+  ov.b.forEach((br, k) => {
+    const stara = B.find(b => b.s[5] === br.sid);
+    const d = stara ? sig(stara.s) : br.def;
+    panel.append(akapit(`Odnoga ${k + 1}${ORYG_DEF[br.sid] ? '' : ' (dodana)'} — teraz: ${d}`));
+    const w = wiersz(...KIER.map(v => przycisk(v, () => edytuj(() => { br.def = v }, `Ustawiono domyślny kierunek odnogi ${k + 1}: ${v}.`), v === br.def ? v : '')));
+    w.append(przycisk('Usuń', () => { if (confirm('Usunąć tę odnogę ze zwrotnicy? Trasy korzystające z niej stracą w tym miejscu sygnał zwrotnicy.')) edytuj(() => { ov.b = ov.b.filter(x => x.sid !== br.sid) }, 'Usunięto odnogę.') }));
+    panel.append(w);
+    const det = document.createElement('details'); det.style.margin = '4px 0 8px';
+    const sum = document.createElement('summary');
+    const opisLinii = () => br.linie.length ? br.linie.slice().sort((a, b) => a - b).join(', ') : 'wszystkie';
+    sum.textContent = `Linie odnogi: ${opisLinii()}`;
+    det.append(sum);
+    const siatka = document.createElement('div'); siatka.style.cssText = 'display:flex;flex-wrap:wrap;gap:4px;margin-top:6px';
+    linieWszystkie().forEach(nr => {
+      const lab = document.createElement('label'); lab.style.cssText = 'font-size:15px;padding:4px 6px;background:var(--bg);border-radius:8px;white-space:nowrap';
+      const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = br.linie.indexOf(nr) >= 0; cb.style.cssText = 'width:auto;margin-right:4px';
+      cb.onchange = () => {
+        if (cb.checked) br.linie = [...new Set([...br.linie, nr])].sort((a, b) => a - b);
+        else br.linie = br.linie.filter(x => x !== nr);
+        sum.textContent = `Linie odnogi: ${opisLinii()}`;
+        zapiszBazowa(ov)
+      };
+      lab.append(cb, document.createTextNode(' ' + nr)); siatka.append(lab)
+    });
+    det.append(siatka); panel.append(det)
+  });
+  if (tryb === 'odnoga') {
+    panel.append(akapit('Kliknij na mapie linię OSM, w którą odchodzi dalszy tor (odnogę) — kształt i kierunek zostaną wzięte z toru. Kliknięcie toru dojazdowego ustawi kierunek dojazdu.', 'sub'));
+    panel.append(wiersz(przycisk('Anuluj', () => { tryb = null; paint() })))
+  } else panel.append(wiersz(przycisk('➕ Dodaj odnogę z linii OSM', () => { tryb = 'odnoga'; paint() })));
+
+  osmSterowanie(panel);
+  if (zmianyBaz[ov.klucz]) panel.append(wiersz(przycisk('↩ Przywróć oryginał z danych tras', () => { if (confirm('Przywrócić tę zwrotnicę do stanu z danych tras (usunąć wszystkie wspólne zmiany tej zwrotnicy)?')) przywrocBazowa(ov.klucz) })));
+  panel.append(wiersz(
+    przycisk('🗑 Usuń zwrotnicę', () => { if (confirm('Usunąć tę zwrotnicę bazową? Zniknie z jazdy i edytora dla wszystkich zalogowanych (można ją przywrócić na liście „Wszystkie zwrotnice”).')) usunBazowa(g) }),
+    przycisk('Wszystkie zwrotnice', () => { sel = null; tryb = null; paint() })
+  ))
+}
+
+function paintDodatek(panel, g) {
+  const e = g.extra, wspolna = dodatkiGlobalne.some(x => x.id === e.id), edytowalna = mozeEdytowacExtra(e);
+  L.polyline([punktPrzed(e.n, e.h, 25), e.n], { color: '#000', weight: 6, dashArray: '6 8', interactive: false }).addTo(el);
+  e.b.forEach((b, k) => {
+    L.polyline(b.p, { color: COL[b.d], weight: 8, interactive: false }).addTo(el);
+    L.marker(b.p[b.p.length - 1], { interactive: false, icon: L.divIcon({ className: '', html: `<b style="background:#fff;color:#000;border:2px solid #000;border-radius:12px;padding:2px 7px">${k + 1}</b>` }) }).addTo(el)
+  });
+  const mEl = L.marker(e.n, {
+    draggable: edytowalna, zIndexOffset: 1000,
+    icon: L.divIcon({ className: '', html: `<b style="display:block;width:18px;height:18px;background:${KOL_DOD};border:2px solid #000;border-radius:50%"></b>`, iconSize: [18, 18], iconAnchor: [9, 9] })
+  });
+  if (edytowalna) mEl.on('dragend', ev => {
+    const p = ev.target.getLatLng(); e.n = [p.lat, p.lng];
+    let zOsm = false, zmH = false;
+    if (osmDostepne()) { const o = osmNajblizszy(e.n, 12); if (o) { e.n = o.p.slice(); zOsm = true } }
+    e.b.forEach(b => { b.p[0] = e.n });
+    if (zOsm) zmH = autoDojazdExtra(e);
+    zapiszExtra(e); paint(); msg((zOsm ? 'Przesunięto zwrotnicę (przyciągnięto do linii OSM).' : 'Przesunięto zwrotnicę.') + (zmH ? ' Zaktualizowano dojazd z OSM.' : ''))
+  });
+  mEl.addTo(el);
+
+  panel.append(akapit(wspolna ? 'Wspólna zwrotnica dodatkowa' : 'Twoja zwrotnica dodatkowa (lokalna)', 'sub'));
+  if (!edytowalna) {
+    panel.append(akapit(powodBrakUprawnienExtra(e), 'sub'));
+    panel.append(akapit('Przerywana linia to dojazd, kolorowe linie to odnogi (kolor = kierunek).', 'sub'));
+    panel.append(wiersz(przycisk('Wszystkie zwrotnice', () => { sel = null; tryb = null; paint() })));
+    return
+  }
+  panel.append(akapit('Przeciągnij pomarańczowy punkt, aby poprawić położenie (przyciąga się do linii OSM i bierze z niej kierunek dojazdu). Czarny przerywany odcinek to dojazd. Fioletowe linie to tory tramwajowe z OpenStreetMap.', 'sub'));
+  panel.append(wiersz(
+    przycisk('📌 Przyciągnij do linii OSM', przysnijDoOsm),
+    przycisk('⇄ 180°', () => zmienDojazd(e, e.h + 180)),
+    przycisk('🔄 Przelicz odnogi', () => { przeliczOdnogi(e); zapiszExtra(e); paint(); msg('Przeliczono kierunki odnóg z geometrii.') })
+  ));
+  if (tryb === 'dojazd') {
+    panel.append(akapit('Kliknij na mapie linię OSM (albo dowolny punkt), od którego tramwaj podjeżdża do zwrotnicy — kierunek zostanie wzięty z linii.', 'sub'));
+    panel.append(wiersz(przycisk('Anuluj', () => { tryb = null; paint() })))
+  } else panel.append(wiersz(przycisk('🎯 Kliknij skąd nadjeżdża (dojazd)', () => { tryb = 'dojazd'; paint() })));
+  panel.append(akapit('Kierunek dojazdu wynika z kierunku jazdy toru w OpenStreetMap (tory jednokierunkowe mają go w danych) i aktualizuje się przy przyciąganiu do linii OSM oraz przy dodawaniu odnóg. „⇄ 180°” odwraca go ręcznie.', 'sub'));
+
   panel.append(akapit('Domyślny kierunek (pokazywany, dopóki nie ma zatwierdzonej poprawki):'));
-  panel.append(wiersz(...KIER.map(v => przycisk(v, () => { e.def = v; zapiszDodatkowe(); paint() }, v === e.def ? v : ''))));
+  panel.append(wiersz(...KIER.map(v => przycisk(v, () => { e.def = v; zapiszExtra(e); paint() }, v === e.def ? v : ''))));
 
   panel.append(akapit(`Odnogi (${e.b.length}) — kolor oznacza kierunek:`));
   if (!e.b.length) panel.append(akapit('Brak odnóg. Dodaj co najmniej jedną, aby widzieć układ torów.', 'sub'));
   e.b.forEach((b, k) => {
-    panel.append(akapit(`Odnoga ${k + 1}`, 'sub'));
-    const w = wiersz(...KIER.map(v => przycisk(v, () => { b.d = v; zapiszDodatkowe(); paint() }, v === b.d ? v : '')));
-    w.append(przycisk('Usuń', () => { e.b.splice(k, 1); zapiszDodatkowe(); paint() }));
+    panel.append(akapit(`Odnoga ${k + 1}: ${b.d}`, 'sub'));
+    const w = wiersz(...KIER.map(v => przycisk(v, () => { b.d = v; zapiszExtra(e); paint() }, v === b.d ? v : '')));
+    w.append(przycisk('Usuń', () => { e.b.splice(k, 1); zapiszExtra(e); paint() }));
     panel.append(w)
   });
   if (tryb === 'odnoga') {
-    panel.append(akapit('Kliknij na mapie linię OSM, w którą odchodzi dalszy tor (odnogę) — kształt i kierunek (LEWO/PROSTO/PRAWO) zostaną wzięte z tej linii względem dojazdu.', 'sub'));
+    panel.append(akapit('Kliknij na mapie linię OSM, w którą odchodzi dalszy tor (odnogę) — kształt i kierunek (LEWO/PROSTO/PRAWO) zostaną wzięte z tej linii. Kliknięcie toru dojazdowego (jednokierunkowego w stronę zwrotnicy) ustawi kierunek dojazdu.', 'sub'));
     panel.append(wiersz(przycisk('Anuluj', () => { tryb = null; paint() })))
   } else panel.append(wiersz(przycisk('➕ Dodaj odnogę z linii OSM', () => { tryb = 'odnoga'; paint() })));
 
@@ -741,7 +1187,7 @@ function paintDodatek(panel, g) {
       if (cb.checked) e.linie = [...new Set([...e.linie, nr])].sort((a, b) => a - b);
       else e.linie = e.linie.filter(x => x !== nr);
       sum.textContent = `Linie: ${opisLinii()} (kliknij, aby zmienić)`;
-      zapiszDodatkowe()
+      zapiszExtra(e)
     };
     lab.append(cb, document.createTextNode(' ' + nr)); siatka.append(lab)
   });
@@ -749,8 +1195,9 @@ function paintDodatek(panel, g) {
   panel.append(akapit('Zaznacz linie, których dotyczy ta zwrotnica. Brak zaznaczonych = wszystkie linie przejeżdżające tędy w tym kierunku.', 'sub'));
   osmSterowanie(panel);
 
+  if (!wspolna && FB && ja && mozeDodacExtra()) panel.append(wiersz(przycisk('🌐 Opublikuj dla wszystkich', () => { if (confirm('Opublikować tę zwrotnicę dodatkową we wspólnej bazie? Zobaczą ją wszyscy zalogowani i nie będzie już tylko lokalna.')) opublikujExtra(e) })));
   panel.append(wiersz(
-    przycisk('🗑 Usuń zwrotnicę', () => { if (confirm('Usunąć tę dodatkową zwrotnicę?')) { dodatki = dodatki.filter(x => x.id !== e.id); sel = null; tryb = null; zapiszDodatkowe(); G = groups(); paint(); msg('Usunięto dodatkową zwrotnicę.') } }),
+    przycisk('🗑 Usuń zwrotnicę', () => { if (confirm(wspolna ? 'Usunąć tę wspólną zwrotnicę dodatkową? Zniknie dla wszystkich zalogowanych.' : 'Usunąć tę dodatkową zwrotnicę?')) usunExtra(e) }),
     przycisk('Wszystkie zwrotnice', () => { sel = null; tryb = null; paint() })
   ))
 }
@@ -781,7 +1228,7 @@ $('edit').onclick = () => {
      poprawki/{fid}      – jedna zwrotnica: zatwierdzony kierunek + ewentualny cichy test
      uzytkownicy/{uid}   – punkty, statystyki i ukryte zaufanie
    ============================================================ */
-let FB = null, ja = null, mojeKonto = null, unsubFix = null, unsubMe = null, pierwszySnap = true;
+let FB = null, ja = null, mojeKonto = null, unsubFix = null, unsubMe = null, unsubDod = null, unsubBaz = null, pierwszySnap = true;
 const zamykane = {};        // fid -> czas ostatniej próby zamknięcia wygasłej propozycji
 let mojeOczekujace = {};    // fid -> { sid, kierunek } — własne ciche testy (do komunikatów)
 
@@ -904,10 +1351,14 @@ async function usunUrzadzenie(id) {
 async function uzytkownikZmieniony(user) {
   if (unsubFix) { unsubFix(); unsubFix = null }
   if (unsubMe) { unsubMe(); unsubMe = null }
+  if (unsubDod) { unsubDod(); unsubDod = null }
+  if (unsubBaz) { unsubBaz(); unsubBaz = null }
   ja = null; mojeKonto = null; zatw = {}; mojeOczekujace = {}; pierwszySnap = true;
-  renderKonto(); draw();
+  dodatkiGlobalne = []; zmianyBaz = {}; bazSid = {};
+  renderKonto(); odswiezEdytor(); draw();
+  if (el && map && map.hasLayer(el)) paint();
   if (!user || !FB) return;
-  ja = { uid: user.uid, nazwa: user.displayName || (user.email || '').split('@')[0] || 'Motorniczy', foto: user.photoURL || '' };
+  ja = { uid: user.uid, nazwa: user.displayName || (user.email || '').split('@')[0] || 'Motorniczy', foto: user.photoURL || '', email: String(user.email || '').toLowerCase() };
   renderKonto();
   try {
     await zapewnijKonto();
@@ -921,9 +1372,12 @@ async function uzytkownikZmieniony(user) {
         FB.auth.signOut();
         return
       }
-      mojeKonto = u; renderKonto()
+      mojeKonto = u; renderKonto(); odswiezEdytor();
+      if (el && map && map.hasLayer(el)) paint()
     }, e => msg('Konto: ' + bladTekst(e)));
-    unsubFix = FB.db.collection('poprawki').onSnapshot(snap => przetworzPoprawki(snap), e => msg('Społeczność: ' + bladTekst(e)))
+    unsubFix = FB.db.collection('poprawki').onSnapshot(snap => przetworzPoprawki(snap), e => msg('Społeczność: ' + bladTekst(e)));
+    unsubDod = FB.db.collection('zwrotniceDodatkowe').onSnapshot(snap => przetworzDodatki(snap), e => msg('Dodatkowe zwrotnice: ' + bladTekst(e)));
+    unsubBaz = FB.db.collection('zwrotniceBazowe').onSnapshot(snap => przetworzBazy(snap), e => msg('Zmiany zwrotnic bazowych: ' + bladTekst(e)))
   } catch (e) { msg('Konto: ' + bladTekst(e)) }
 }
 
@@ -939,6 +1393,34 @@ function initFirebase() {
     auth.getRedirectResult().catch(e => { if (e && e.code) msg('Logowanie: ' + bladLogowaniaTekst(e)) });
     auth.onAuthStateChanged(uzytkownikZmieniony)
   } catch (e) { FB = null; msg('Firebase: ' + ((e && e.message) || e)) }
+}
+
+/* ---------- dodatkowe zwrotnice i zmiany bazowych z Firestore (widoczne dla wszystkich zalogowanych) ---------- */
+function przetworzDodatki(snap) {
+  const lista = [];
+  snap.forEach(d => {
+    const x = d.data();
+    if (!x || !poprawnyDodatek(x) || x.id !== d.id) return;
+    lista.push({ id: x.id, n: [x.n[0], x.n[1]], h: x.h, def: x.def, b: x.b.map(br => ({ d: br.d, p: Array.from({ length: Math.floor(br.p.length / 2) }, (_, i) => [br.p[i * 2], br.p[i * 2 + 1]]) })), linie: x.linie.slice(), autor: x.autor, autorNazwa: x.autorNazwa })
+  });
+  dodatkiGlobalne = lista;
+  /* lokalne kopie wspólnych zwrotnic (te same id) są już zbędne */
+  if (dodatki.some(e => lista.some(g => g.id === e.id))) {
+    dodatki = dodatki.filter(e => !lista.some(g => g.id === e.id));
+    try { localStorage.zdodatkowe = JSON.stringify(dodatki) } catch (e) {}
+  }
+  odswiezEdytor();
+  if (el && map && map.hasLayer(el)) paint()
+}
+
+function przetworzBazy(snap) {
+  const z = {};
+  snap.forEach(d => {
+    const x = d.data(); if (!poprawnaBazowa(x)) return;
+    z[x.klucz] = Object.assign({}, x, { id: d.id, b: x.b.map(br => Object.assign({}, br, { p: Array.from({ length: Math.floor(br.p.length / 2) }, (_, i) => [br.p[i * 2], br.p[i * 2 + 1]]) })) })
+  });
+  zmianyBaz = z; przebudujBazSid(); odswiezEdytor();
+  if (el && map && map.hasLayer(el)) paint()
 }
 
 /* ---------- odczyt poprawek: zatwierdzone + ciche zamykanie wygasłych testów ---------- */
@@ -1134,9 +1616,10 @@ function renderKonto() {
   }
   const who = document.createElement('span'); who.className = 'who';
   const pkt = mojeKonto ? (mojeKonto.punkty || 0) : 0;
-  who.textContent = `👤 ${ja.nazwa} · ${pkt} pkt${pkt <= BLOKADA_PKT ? ' · ⛔ blokada dodawania poprawek' : ''}`;
+  const rola = jestAdmin() ? ' · 👑 admin' : mozeBazowe() ? ' · ✏️ edycja bazowych (+5)' : '';
+  who.textContent = `👤 ${ja.nazwa} · ${pkt} pkt${rola}${pkt <= BLOKADA_PKT && !jestAdmin() ? ' · ⛔ blokada dodawania poprawek' : ''}`;
   const out = document.createElement('button'); out.textContent = 'Wyloguj'; out.onclick = () => FB.auth.signOut();
-  const info = document.createElement('span'); info.className = 'sub'; info.textContent = 'Na postoju kliknij inny kierunek zwrotnicy, jeśli sygnał jest błędny. Gdy inny motorniczy wskaże to samo, zmiana zacznie obowiązywać wszystkich.';
+  const info = document.createElement('span'); info.className = 'sub'; info.textContent = 'Na postoju kliknij inny kierunek zwrotnicy, jeśli sygnał jest błędny. Gdy inny motorniczy wskaże to samo, zmiana zacznie obowiązywać wszystkich. Dodatkowe zwrotnice i wspólne zmiany zwrotnic bazowych (admin / +5 pkt) zapisują się od razu dla wszystkich zalogowanych.';
   k.append(who, out, info);
   if (mojeKonto) {
     const urz = mojeKonto.urzdzenia || {}, ids = Object.keys(urz);
@@ -1170,6 +1653,7 @@ $('exp').onclick = () => {
 };
 
 /* ---------- start ---------- */
+zbudujGrupyBazowe();
 load(ri);
 initFirebase();
 if (navigator.geolocation) navigator.geolocation.watchPosition(gps, () => msg('Brak GPS. Zezwól na lokalizację.'), { enableHighAccuracy: true, maximumAge: 1000, timeout: 20000 });
