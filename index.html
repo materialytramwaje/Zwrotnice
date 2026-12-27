@@ -60,7 +60,7 @@ T.forEach(t => t[4].forEach(s => { if (!(s[5] in ORYG_DEF)) ORYG_DEF[s[5]] = s[1
    jeśli nakładka tylko przepisuje pierwotny kierunek, poprawki społeczności nadal działają */
 const bazDef = sid => { const o = bazSid[sid]; if (!o || !o.def) return null; if (o.br && o.br.wymuszony) return o.def; if (!(sid in ORYG_DEF)) return o.def; return o.def !== ORYG_DEF[sid] ? o.def : null };
 const base = s => bazDef(s[5]) || zatw[s[5]] || shared[s[5]] || s[1];   // sygnał bez lokalnej poprawki
-const sig = s => fix[s[5]] || base(s);                  // sygnał pokazywany motorniczemu
+const sig = s => bazDef(s[5]) || fix[s[5]] || zatw[s[5]] || shared[s[5]] || s[1]; // wspólna zmiana bazowa ma najwyższy priorytet
 const zapiszFix = () => { try { localStorage.zfix = JSON.stringify(fix) } catch (e) {} };
 
 let R, P, A, pos = null, i = 0, manual = false, hold = null, map, layer, dots = [], el;
@@ -115,7 +115,7 @@ function draw() {
   const d = sig(s); $('big').className = d; $('big').innerHTML = `<span>${ar[d]}</span>${d}`;
   $('alt').innerHTML = Object.keys(ar).filter(x => x !== d).map(x => `<button class="${x}" data-d="${x}">${ar[x]}<br>${x}</button>`).join('');
   const left = pos == null ? null : Math.round(s[0] - pos);
-  const zrodlo = fix[s[5]] ? 'Twoja poprawka.' : bazDef(s[5]) ? 'Poprawka administratora (wspólna).' : zatw[s[5]] ? 'Poprawka społeczności (zatwierdzona).' : shared[s[5]] ? 'Poprawka z pliku poprawki.json.' : dodatkiGlobalne.some(e => sidDodatku(e) === s[5]) ? 'Zwrotnica dodatkowa (wspólna).' : dodatki.some(e => sidDodatku(e) === s[5]) ? 'Twoja zwrotnica dodatkowa (lokalna).' : s[4] ? 'Potwierdzona.' : 'Niesprawdzona.';
+  const zrodlo = bazDef(s[5]) ? 'Poprawka administratora (wspólna).' : fix[s[5]] ? 'Twoja poprawka.' : zatw[s[5]] ? 'Poprawka społeczności (zatwierdzona).' : shared[s[5]] ? 'Poprawka z pliku poprawki.json.' : dodatkiGlobalne.some(e => sidDodatku(e) === s[5]) ? 'Zwrotnica dodatkowa (wspólna).' : dodatki.some(e => sidDodatku(e) === s[5]) ? 'Twoja zwrotnica dodatkowa (lokalna).' : s[4] ? 'Potwierdzona.' : 'Niesprawdzona.';
   $('info').textContent = `Zwrotnica ${i + 1} z ${R[4].length}. ${left == null ? '' : left >= 0 ? `Za ${left} m.` : `Minięta ${-left} m temu.`} ${zrodlo}`;
   $('live').hidden = !manual;
   dots.forEach((o, k) => o.setStyle({ fillColor: COL[sig(R[4][k])], radius: k === i ? 14 : 9 }))
