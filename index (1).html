@@ -1,0 +1,59 @@
+<!doctype html><html lang="pl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Zwrotnice, linia 9 (próba)</title>
+<meta name="claude:search" content="Próbny pulpit dla motorniczego linii 9: symulacja przejazdu z sygnałami zwrotnic lewo, prosto, prawo, poprawki i lista do oceny.">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+<style>
+:root{--bg:#eef0f2;--fg:#12161a;--card:#fff;--line:#8b949e;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#10151a;--fg:#eef2f5;--card:#1b232b;--line:#66727e}}
+body{margin:0;padding:env(safe-area-inset-top) 12px env(safe-area-inset-bottom);background:var(--bg);color:var(--fg);font:17px system-ui,sans-serif;max-width:480px;margin-inline:auto}
+h1{font-size:18px}#sig{border-radius:14px;padding:12px;text-align:center;color:#fff;font-size:42px;font-weight:800}
+.LEWO{background:#c62828}.PROSTO{background:#f5c400;color:#111!important}.PRAWO{background:#1b7f3b}
+#c{width:100%;height:320px;background:var(--card);border-radius:14px;margin:8px 0}
+button{font:inherit;padding:12px;margin:3px 0;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--fg)}button:disabled{opacity:.4}
+.row{display:flex;gap:6px}.row button{flex:1}article{background:var(--card);border-radius:10px;padding:10px;margin:8px 0}
+</style></head><body>
+<h1>Linia 9: Wiatraczna → P+R Al. Krakowska</h1>
+<p>Wersja próbna. Sprawdź zwrotnicę wzrokiem przed wjazdem.</p>
+<div id="sig"></div><p id="info"></p><div id="c"></div>
+<div class="row"><button id="go">Jedź (symulacja)</button><button id="next">Następna</button><button id="gps">Użyj GPS</button></div>
+<div class="row"><button id="fix">Popraw</button><button id="rst">Od początku</button></div>
+<div class="row" id="pick" hidden><button data-d="LEWO">Lewo</button><button data-d="PROSTO">Prosto</button><button data-d="PRAWO">Prawo</button></div>
+<p id="msg" role="status"></p><h2 id="h"></h2><div id="list"></div>
+<script>
+const D={"o":[21.0847857,52.2445837],"k":68160.34799788336,"p":[[0,0],[8,-1],[17,-1],[25,2],[31,7],[36,14],[37,20],[38,26],[39,32],[39,43],[38,49],[35,55],[31,60],[26,65],[18,69],[11,70],[-23,73],[-29,74],[-35,72],[-42,69],[-48,62],[-51,54],[-53,44],[-54,36],[-57,30],[-63,24],[-70,20],[-78,17],[-88,13],[-129,0],[-222,-31],[-230,-34],[-284,-52],[-313,-62],[-396,-90],[-465,-112],[-488,-120],[-614,-163],[-622,-165],[-886,-254],[-905,-260],[-956,-277],[-1349,-408],[-1378,-419],[-1386,-421],[-1392,-423],[-1506,-461],[-1516,-464],[-1525,-467],[-1531,-469],[-1569,-482],[-1618,-498],[-1787,-555],[-1984,-621],[-2010,-630],[-2110,-663],[-2149,-676],[-2188,-689],[-2213,-698],[-2225,-701],[-2246,-709],[-2260,-713],[-2283,-721],[-2302,-727],[-2319,-733],[-2357,-746],[-2369,-750],[-2377,-753],[-2386,-757],[-2403,-765],[-2412,-769],[-2420,-773],[-2428,-776],[-2438,-780],[-2729,-877],[-3207,-1037],[-3240,-1048],[-3274,-1059],[-3292,-1065],[-3453,-1119],[-3480,-1128],[-3576,-1161],[-3672,-1193],[-3955,-1288],[-4080,-1330],[-4095,-1335],[-4116,-1342],[-4230,-1381],[-4292,-1403],[-4325,-1414],[-4340,-1419],[-4380,-1433],[-4394,-1438],[-4628,-1519],[-4648,-1526],[-4660,-1530],[-4669,-1533],[-4680,-1537],[-4820,-1586],[-4857,-1599],[-4914,-1618],[-4940,-1627],[-4948,-1630],[-4978,-1641],[-5012,-1652],[-5024,-1656],[-5034,-1660],[-5110,-1686],[-5119,-1689],[-5203,-1719],[-5375,-1779],[-5396,-1786],[-5415,-1793],[-5427,-1797],[-5532,-1834],[-5564,-1844],[-5623,-1865],[-5647,-1873],[-5674,-1883],[-5684,-1886],[-6028,-2007],[-6039,-2010],[-6059,-2017],[-6070,-2021],[-6091,-2028],[-6168,-2055],[-6289,-2097],[-6410,-2139],[-6423,-2145],[-6439,-2155],[-6465,-2172],[-6483,-2183],[-6492,-2189],[-6500,-2193],[-6528,-2211],[-6539,-2219],[-6545,-2224],[-6551,-2228],[-6556,-2232],[-6564,-2238],[-6572,-2246],[-6577,-2250],[-6581,-2255],[-6588,-2263],[-6592,-2269],[-6597,-2276],[-6603,-2288],[-6649,-2374],[-6674,-2421],[-6684,-2438],[-6781,-2619],[-6789,-2633],[-6848,-2741],[-6853,-2750],[-6857,-2759],[-6865,-2775],[-6883,-2809],[-6910,-2860],[-6948,-2927],[-6967,-2962],[-7051,-3117],[-7055,-3125],[-7060,-3134],[-7064,-3142],[-7071,-3155],[-7080,-3173],[-7084,-3180],[-7171,-3340],[-7181,-3358],[-7186,-3367],[-7244,-3474],[-7287,-3555],[-7313,-3603],[-7325,-3625],[-7334,-3640],[-7361,-3691],[-7364,-3698],[-7370,-3708],[-7375,-3717],[-7380,-3727],[-7386,-3739],[-7392,-3750],[-7396,-3757],[-7409,-3780],[-7414,-3789],[-7441,-3841],[-7445,-3848],[-7448,-3854],[-7451,-3862],[-7458,-3879],[-7461,-3886],[-7463,-3892],[-7466,-3898],[-7470,-3907],[-7473,-3913],[-7488,-3941],[-7509,-3981],[-7515,-3992],[-7520,-4001],[-7674,-4288],[-7685,-4309],[-7691,-4321],[-7698,-4332],[-7873,-4654],[-7876,-4660],[-7883,-4673],[-7890,-4685],[-7903,-4710],[-8007,-4901],[-8053,-4985],[-8059,-4998],[-8064,-5007],[-8072,-5020],[-8085,-5044],[-8119,-5107],[-8170,-5202],[-8195,-5250],[-8218,-5292],[-8222,-5299],[-8228,-5312],[-8264,-5375],[-8305,-5449],[-8312,-5462],[-8441,-5699],[-8444,-5705],[-8456,-5727],[-8465,-5744],[-8469,-5751],[-8576,-5948],[-8594,-5983],[-8608,-6014],[-8611,-6022],[-8614,-6028],[-8616,-6034],[-8626,-6054],[-8632,-6065],[-8636,-6070],[-8642,-6079],[-8646,-6086],[-8651,-6092],[-8656,-6101],[-8663,-6110],[-8669,-6120],[-8681,-6141],[-8695,-6167],[-8767,-6300],[-8853,-6458],[-8882,-6510],[-8884,-6516],[-8890,-6525],[-8893,-6531],[-8897,-6540],[-8902,-6548],[-8913,-6567],[-8923,-6585],[-8956,-6636],[-9066,-6802],[-9072,-6811],[-9078,-6819],[-9216,-7030],[-9239,-7063],[-9299,-7154],[-9323,-7189],[-9354,-7236],[-9362,-7248],[-9366,-7255],[-9373,-7264],[-9377,-7269],[-9381,-7275],[-9385,-7280],[-9442,-7366],[-9500,-7453],[-9510,-7472],[-9537,-7525],[-9543,-7536],[-9548,-7543],[-9553,-7551],[-9564,-7567],[-9568,-7572],[-9573,-7576],[-9578,-7581],[-9583,-7586],[-9612,-7629]],"s":[[65,"LEWO","",1],[147,"LEWO","",1],[195,"PRAWO","",1],[2522,"PROSTO","",0],[6533,"PROSTO","517",0],[6926,"PROSTO","527",0],[7688,"PROSTO","533",0],[8668,"PROSTO","",0],[13216,"PRAWO","",0],[13232,"PRAWO","",0]]},P=D.p,A=[0];for(let i=1;i<P.length;i++)A.push(A[i-1]+Math.hypot(P[i][0]-P[i-1][0],P[i][1]-P[i-1][1]));
+const $=i=>document.getElementById(i),ar={LEWO:'←',PROSTO:'↑',PRAWO:'→'};
+let S={mine:{},todo:{1:'LEWO'},vote:{}};try{S=JSON.parse(localStorage.z9)||S}catch(e){}
+const save=()=>{try{localStorage.z9=JSON.stringify(S)}catch(e){}};
+let pos=0,run=null,watch=null,cur=-1;
+const at=s=>{let i=1;while(i<P.length-1&&A[i]<s)i++;const t=Math.max(0,Math.min(1,(s-A[i-1])/(A[i]-A[i-1]||1)));return[0,1].map(j=>P[i-1][j]+t*(P[i][j]-P[i-1][j]))};
+const ll=p=>[D.o[1]+p[1]/111320,D.o[0]+p[0]/D.k];
+const map=L.map('c').setView(ll(P[0]),18);
+const ulice=L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:20,maxNativeZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
+const sat=L.tileLayer.wms('https://mapy.geoportal.gov.pl/wss/service/PZGIK/ORTO/WMS/StandardResolution',{layers:'Raster',format:'image/jpeg',maxZoom:20,attribution:'Ortofotomapa: Geoportal.gov.pl'});
+L.control.layers({'Ulice':ulice,'Satelita':sat},null,{collapsed:false}).addTo(map);
+L.polyline(P.map(ll),{color:'#1e6fd9',weight:4,opacity:.8}).addTo(map);
+const dots=D.s.map(s=>L.circleMarker(ll(at(s[0])),{radius:9,color:'#000',weight:2,fillOpacity:1}).addTo(map));
+const me=L.circleMarker(ll(P[0]),{radius:8,color:'#fff',weight:3,fillColor:'#1e6fd9',fillOpacity:1}).addTo(map);
+function draw(){
+cur=D.s.findIndex(s=>s[0]>=pos-10);const w=D.s[cur],el=$('sig'),d=w&&(S.mine[cur]||w[1]);
+el.className=d||'';el.textContent=w?ar[d]+' '+d:'Koniec trasy';
+$('info').textContent=w?`Za ${Math.max(0,Math.round(w[0]-pos))} m, zwrotnica ${cur+1}. ${S.mine[cur]?'Twoja poprawka, do potwierdzenia.':w[3]?'Potwierdzona.':'Niesprawdzona.'}`:'';
+me.setLatLng(ll(at(pos)));map.setView(ll(at(pos+40)),18,{animate:false});
+dots.forEach((m,i)=>m.setStyle({fillColor:{LEWO:'#c62828',PROSTO:'#f5c400',PRAWO:'#1b7f3b'}[S.mine[i]||D.s[i][1]]}));
+$('fix').disabled=!!run||!w}
+function list(){const k=Object.keys(S.todo).filter(i=>!S.vote[i]);$('h').textContent='Do oceny: '+k.length;
+$('list').innerHTML=k.map(i=>`<article>Zwrotnica ${+i+1}: jest ${D.s[i][1]}, zgłoszono <b>${S.todo[i]}</b> (przykład)<div class="row">${['➕','➖','Nie wiem'].map(v=>`<button ${run?'disabled':''} data-i="${i}" data-v="${v}">${v}</button>`).join('')}</div></article>`).join('')}
+function stop(){clearInterval(run);run=null;if(watch!=null)navigator.geolocation.clearWatch(watch);watch=null;$('go').textContent='Jedź (symulacja)';draw();list()}
+$('go').onclick=()=>{if(run||watch!=null)return stop();$('pick').hidden=true;run=setInterval(()=>{pos=Math.min(A.at(-1),pos+20);draw();if(pos>=A.at(-1))stop()},200);$('go').textContent='Stop';draw();list()};
+$('next').onclick=()=>{stop();const s=D.s.find(s=>s[0]>pos+60);if(s)pos=s[0]-50;draw()};
+$('rst').onclick=()=>{stop();pos=0;draw()};
+$('fix').onclick=()=>$('pick').hidden=!$('pick').hidden;
+$('pick').onclick=e=>{const d=e.target.dataset.d;if(!d)return;S.mine[cur]=d;save();$('pick').hidden=true;$('msg').textContent='Poprawka zapisana na tym telefonie.';draw()};
+$('list').onclick=e=>{const{i,v}=e.target.dataset;if(!v)return;S.vote[i]=v;save();list()};
+$('gps').onclick=()=>{stop();const no=()=>{stop();$('msg').textContent='Brak GPS. Sprawdź zgodę na lokalizację i adres https.'};
+if(!navigator.geolocation)return no();$('msg').textContent='Czekam na GPS…';
+watch=navigator.geolocation.watchPosition(g=>{const q=[(g.coords.longitude-D.o[0])*D.k,(g.coords.latitude-D.o[1])*111320];let b=0,m=1e9;
+for(let s=0;s<A.at(-1);s+=10){const p=at(s),d=Math.hypot(p[0]-q[0],p[1]-q[1]);if(d<m){m=d;b=s}}
+if(m>60){$('msg').textContent='Jesteś poza trasą linii 9.';return}pos=b;$('msg').textContent='GPS działa.';draw()},no,{enableHighAccuracy:true});$('go').textContent='Stop';};
+draw();list();
+</script></body></html>
