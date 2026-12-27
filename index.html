@@ -225,7 +225,7 @@ $('mapb').onclick = () => {
    EDYCJA ZWROTNIC NA MAPIE + WŁASNE (DODATKOWE) ZWROTNICE
    ============================================================ */
 const COL = { LEWO: '#c62828', PROSTO: '#f5c400', PRAWO: '#1b7f3b' }, KOL_DOD = '#e67e00', KIER = ['LEWO', 'PROSTO', 'PRAWO'];
-let G = null, sel = null, tryb = null;   // tryb: null | 'punkt' | 'odnoga' | 'dojazd'
+let G = null, sel = null, tryb = null, bladEdycji = '';   // tryb: null | 'punkt' | 'odnoga' | 'dojazd'
 const brg = (a, b) => Math.atan2((b[1] - a[1]) * 68100, (b[0] - a[0]) * 111320) * 180 / Math.PI,
       dif = (a, b) => (b - a + 540) % 360 - 180;
 
@@ -928,6 +928,7 @@ function nakladkaGrupy(g) {
 }
 /* zapis nakładki: od razu lokalnie + Firestore (widoczne dla wszystkich zalogowanych) */
 function zapiszBazowa(ov) {
+  if (!mozeBazowe()) { bladEdycji = powodBrakUprawnienBazowe(); msg(bladEdycji); return }
   ov.autor = ja ? ja.uid : null; ov.autorNazwa = ja ? (ja.nazwa || 'Motorniczy').slice(0, 80) : '';
   zmianyBaz[ov.klucz] = ov; przebudujBazSid(); odswiezEdytor();
   if (el && map && map.hasLayer(el)) paint();
@@ -939,7 +940,11 @@ function zapiszBazowa(ov) {
       autor: ja.uid, autorNazwa: (ja.nazwa || 'Motorniczy').slice(0, 80), zmieniono: firebase.firestore.FieldValue.serverTimestamp()
     };
     FB.db.collection('zwrotniceBazowe').doc(ov.id || fidGrupy(ov.klucz)).set(dane)
-      .catch(e => msg('Nie udało się zapisać zmiany zwrotnicy bazowej: ' + bladTekst(e)))
+      .then(() => { bladEdycji = ''; msg('Zapisano zmianę kierunku — widzą ją wszyscy zalogowani.') })
+      .catch(e => {
+        bladEdycji = 'Nie udało się zapisać zmiany zwrotnicy bazowej: ' + bladTekst(e);
+        msg(bladEdycji); odswiezEdytor(); if (el && map && map.hasLayer(el)) paint()
+      })
   }
 }
 function usunBazowa(g) {
@@ -1034,6 +1039,9 @@ function paintGrupa(panel, g) {
     const d = sig(b.s); L.polyline(b.line, { color: COL[d], weight: 8, interactive: false }).addTo(el);
     L.marker(b.line[Math.min(9, b.line.length - 1)], { interactive: false, icon: L.divIcon({ className: '', html: `<b style="background:#fff;color:#000;border:2px solid #000;border-radius:12px;padding:2px 7px">${k + 1}</b>` }) }).addTo(el)
   });
+  if (bladEdycji) {
+    const p = akapit(bladEdycji, 'sub'); p.style.color = '#b00020'; p.style.fontWeight = 'bold'; panel.append(p)
+  }
   if (mozeBazowe()) { paintBazowaEdytor(panel, g, B); return }
   panel.append(akapit('Przerywana linia to dojazd. Odnogi od lewej do prawej:'));
   B.forEach((b, k) => {
