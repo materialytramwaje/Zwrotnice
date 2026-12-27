@@ -1084,7 +1084,8 @@ function paintBazowaEdytor(panel, g, B) {
   ov.b.forEach((br, k) => {
     const stara = B.find(b => b.s[5] === br.sid);
     const d = stara ? sig(stara.s) : br.def;
-    panel.append(akapit(`Odnoga ${k + 1}${ORYG_DEF[br.sid] ? '' : ' (dodana)'} — teraz: ${d}`));
+    const rozny = d !== br.def;
+    panel.append(akapit(`Odnoga ${k + 1}${ORYG_DEF[br.sid] ? '' : ' (dodana)'} — obowiązuje teraz: ${d}; domyślny kierunek: ${br.def}${rozny ? ' (aktywna poprawka społeczności)' : ''}`));
     const w = wiersz(...KIER.map(v => przycisk(v, () => edytuj(() => { br.def = v }, `Ustawiono domyślny kierunek odnogi ${k + 1}: ${v}.`), v === br.def ? v : '')));
     w.append(przycisk('Usuń', () => { if (confirm('Usunąć tę odnogę ze zwrotnicy? Trasy korzystające z niej stracą w tym miejscu sygnał zwrotnicy.')) edytuj(() => { ov.b = ov.b.filter(x => x.sid !== br.sid) }, 'Usunięto odnogę.') }));
     panel.append(w);
