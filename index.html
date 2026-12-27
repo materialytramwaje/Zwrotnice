@@ -716,17 +716,19 @@ function dodajNowaExtra(e) {
   return 'wspolna'
 }
 /* usunięcie zwrotnicy dodatkowej (lokalnej albo wspólnej) */
-function usunExtra(e) {
+async function usunExtra(e) {
   if (!mozeUsunacExtra(e)) { msg(powodBrakUprawnienExtra(e)); return }
   const globalna = dodatkiGlobalne.some(g => g.id === e.id);
   if (globalna) {
-    dodatkiGlobalne = dodatkiGlobalne.filter(g => g.id !== e.id);
-    sel = null; tryb = null; odswiezEdytor(); paint();
-    if (FB && ja) FB.db.collection('zwrotniceDodatkowe').doc(e.id).delete().catch(err => {
-      if (!dodatkiGlobalne.some(g => g.id === e.id)) { dodatkiGlobalne = dodatkiGlobalne.concat([e]); odswiezEdytor(); paint() }
-      msg('Nie udało się usunąć zwrotnicy ze wspólnej bazy: ' + bladTekst(err))
-    });
-    msg('Usunięto dodatkową zwrotnicę (wspólną).')
+    if (!FB || !ja) { msg('Nie można usunąć zwrotnicy z bazy bez zalogowania.'); return }
+    try {
+      await FB.db.collection('zwrotniceDodatkowe').doc(e.id).delete();
+      dodatkiGlobalne = dodatkiGlobalne.filter(g => g.id !== e.id);
+      sel = null; tryb = null; odswiezEdytor(); paint();
+      msg('Usunięto zwrotnicę z bazy — zniknie u wszystkich zalogowanych użytkowników.')
+    } catch (err) {
+      msg('Nie udało się usunąć zwrotnicy z bazy: ' + bladTekst(err))
+    }
   } else {
     dodatki = dodatki.filter(x => x.id !== e.id);
     sel = null; tryb = null; zapiszDodatkowe(); paint();
@@ -1197,7 +1199,7 @@ function paintDodatek(panel, g) {
 
   if (!wspolna && FB && ja && mozeDodacExtra()) panel.append(wiersz(przycisk('🌐 Opublikuj dla wszystkich', () => { if (confirm('Opublikować tę zwrotnicę dodatkową we wspólnej bazie? Zobaczą ją wszyscy zalogowani i nie będzie już tylko lokalna.')) opublikujExtra(e) })));
   panel.append(wiersz(
-    przycisk('🗑 Usuń zwrotnicę', () => { if (confirm(wspolna ? 'Usunąć tę wspólną zwrotnicę dodatkową? Zniknie dla wszystkich zalogowanych.' : 'Usunąć tę dodatkową zwrotnicę?')) usunExtra(e) }),
+    przycisk(wspolna ? '🗑 Usuń z bazy' : '🗑 Usuń zwrotnicę', () => { if (confirm(wspolna ? 'Usunąć tę wspólną zwrotnicę dodatkową z bazy? Zniknie dla wszystkich zalogowanych.' : 'Usunąć tę dodatkową zwrotnicę?')) usunExtra(e) }),
     przycisk('Wszystkie zwrotnice', () => { sel = null; tryb = null; paint() })
   ))
 }
