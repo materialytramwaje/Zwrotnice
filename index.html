@@ -58,7 +58,8 @@ T.forEach(t => t[4].forEach(s => { if (!(s[5] in ORYG_DEF)) ORYG_DEF[s[5]] = s[1
 
 /* kierunek bazowy: zmiana administratora/+5 (nakładka) ma pierwszeństwo przed poprawkami społeczności;
    jeśli nakładka tylko przepisuje pierwotny kierunek, poprawki społeczności nadal działają */
-const bazDef = sid => { const o = bazSid[sid]; if (!o || !o.def) return null; if (o.br && o.br.wymuszony) return o.def; if (!(sid in ORYG_DEF)) return o.def; return o.def !== ORYG_DEF[sid] ? o.def : null };
+// Zapisana nakładka bazowa jest zawsze obowiązująca — także gdy kierunek wraca do oryginalnego.
+const bazDef = sid => { const o = bazSid[sid]; return o && o.def ? o.def : null };
 const base = s => bazDef(s[5]) || zatw[s[5]] || shared[s[5]] || s[1];   // sygnał bez lokalnej poprawki
 const sig = s => bazDef(s[5]) || fix[s[5]] || zatw[s[5]] || shared[s[5]] || s[1]; // wspólna zmiana bazowa ma najwyższy priorytet
 const zapiszFix = () => { try { localStorage.zfix = JSON.stringify(fix) } catch (e) {} };
