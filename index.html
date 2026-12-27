@@ -600,7 +600,8 @@ async function zapewnijKonto() {
   }
 }
 
-/* rejestruje to urządzenie na koncie (jeśli jest wolne miejsce); zwraca 'ok' | 'limit' | 'brak' */
+/* rejestruje to urządzenie na koncie; przy pełnych 2 slotach wchodzi nowe, a wypada najstarsze
+   (najwcześniej zarejestrowane — tamto urządzenie wyloguje się po aktualizacji konta) */
 async function zarejestrujUrzadzenie() {
   const ref = FB.db.collection('uzytkownicy').doc(ja.uid);
   let stan = 'ok';
@@ -608,9 +609,15 @@ async function zarejestrujUrzadzenie() {
     const snap = await tx.get(ref); if (!snap.exists) { stan = 'brak'; return }
     const u = snap.data(), urz = Object.assign({}, u.urzdzenia || {});
     if (deviceId in urz) return;
-    if (Object.keys(urz).length >= MAX_URZADZEN) { stan = 'limit'; return }
+    const zmiany = {};
+    if (Object.keys(urz).length >= MAX_URZADZEN) {
+      const czas = id => (urz[id] && urz[id].toMillis) ? urz[id].toMillis() : 0;
+      const najstarsze = Object.keys(urz).sort((a, b) => czas(a) - czas(b))[0];
+      delete urz[najstarsze];
+      zmiany.usunieteUrzadzenie = najstarsze
+    }
     urz[deviceId] = firebase.firestore.FieldValue.serverTimestamp();
-    tx.update(ref, { urzdzenia: urz, ostatnieUrzadzenie: deviceId })
+    tx.update(ref, Object.assign(zmiany, { urzdzenia: urz, ostatnieUrzadzenie: deviceId }))
   });
   return stan
 }
@@ -644,14 +651,17 @@ async function uzytkownikZmieniony(user) {
   renderKonto();
   try {
     await zapewnijKonto();
-    const stanUrz = await zarejestrujUrzadzenie();
-    if (stanUrz === 'limit') {
-      msg(`Konto jest już przypisane do ${MAX_URZADZEN} urządzeń. Usuń jedno z nich w ustawieniach konta (na jednym z zarejestrowanych urządzeń), aby zalogować się tutaj.`);
-      await FB.auth.signOut();
-      return
-    }
+    await zarejestrujUrzadzenie();
     unsubMe = FB.db.collection('uzytkownicy').doc(ja.uid).onSnapshot(d => {
-      if (d.exists) { mojeKonto = d.data(); renderKonto() }
+      if (!d.exists) return;
+      const u = d.data();
+      /* ktoś zalogował się na nowym urządzeniu i wypadliśmy z listy (limit 2) → wyloguj */
+      if (u.urzdzenia && !(deviceId in u.urzdzenia)) {
+        msg('To urządzenie zostało wylogowane, bo na koncie zalogowano się na innym urządzeniu (limit 2 urządzeń).');
+        FB.auth.signOut();
+        return
+      }
+      mojeKonto = u; renderKonto()
     }, e => msg('Konto: ' + bladTekst(e)));
     unsubFix = FB.db.collection('poprawki').onSnapshot(snap => przetworzPoprawki(snap), e => msg('Społeczność: ' + bladTekst(e)))
   } catch (e) { msg('Konto: ' + bladTekst(e)) }
@@ -873,7 +883,9 @@ function renderKonto() {
     const box = document.createElement('div'); box.className = 'sub'; box.style.marginTop = '6px';
     const naglowek = document.createElement('div');
     naglowek.textContent = `Urządzenia na koncie: ${ids.length} z ${MAX_URZADZEN}`;
-    box.append(naglowek);
+    const uwaga = document.createElement('div'); uwaga.style.marginTop = '2px';
+    uwaga.textContent = 'Zalogowanie się na nowym urządzeniu automatycznie wylogowuje najstarsze z tych dwóch.';
+    box.append(naglowek, uwaga);
     ids.forEach((id, nr) => {
       const r = document.createElement('div'); r.className = 'row'; r.style.marginTop = '4px';
       const opis = document.createElement('span'); opis.className = 'sub'; opis.style.cssText = 'flex:1;text-align:left;margin:0';

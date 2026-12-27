@@ -16,8 +16,9 @@ rules_version = '2';
 //   uzytkownicy/{uid}  – konto motorniczego:
 //       nazwa, foto, punkty, zatwierdzone, odrzucone, zaufanie, rozliczone { fid: true }, ostatnia, utworzono,
 //       urzdzenia { deviceId: timestamp }, ostatnieUrzadzenie, usunieteUrzadzenie
-//       (miękkie powiązanie konta z urządzeniami: maksymalnie 2 urządzenia; usunięcie zarejestrowanego
-//        urządzenia zwalnia miejsce na nowe; identyfikator urządzenia jest losowy i trzymany w localStorage)
+//       (miękkie powiązanie konta z urządzeniami: maksymalnie 2 urządzenia; logowanie na nowym urządzeniu
+//        przy pełnych 2 slotach usuwa najstarsze (najwcześniej zarejestrowane) urządzenie; można też ręcznie
+//        usunąć inne urządzenie; identyfikator urządzenia jest losowy i trzymany w localStorage)
 //
 // Zasada "cichego testu" (stałe muszą zgadzać się z index.html):
 //   Kliknięcie innego kierunku przez zalogowanego motorniczego (na postoju) tworzy cichą propozycję
@@ -69,6 +70,35 @@ service cloud.firestore {
                 && nowe.zaufanie == zaufanie(st.zatwierdzone, st.odrzucone + 1));
       }
 
+      // nowe urządzenie dopisane do konta: tylko jego klucz, z bieżącym czasem, nigdy nie nadpisuje istniejącego
+      function rejestracjaNowego() {
+        let d = request.resource.data;
+        let r = resource.data;
+        let nowe = d.ostatnieUrzadzenie;
+        return d.urzdzenia is map
+          && d.urzdzenia.keys().size() <= 2
+          && poprawneUrzadzenie(nowe)
+          && nowe in d.urzdzenia
+          && !(nowe in r.urzdzenia)
+          && d.urzdzenia[nowe] == request.time;
+      }
+
+      // pełne 2 sloty: nowe urządzenie wchodzi, a usuwane może być wyłącznie najstarsze (najwcześniej zarejestrowane)
+      function ewykcjaNajstarszego() {
+        let d = request.resource.data;
+        let r = resource.data;
+        let kl = r.urzdzenia.keys();
+        let inny = (kl[0] == d.usunieteUrzadzenie) ? kl[1] : kl[0];
+        return r.urzdzenia.keys().size() == 2
+          && poprawneUrzadzenie(d.usunieteUrzadzenie)
+          && d.usunieteUrzadzenie != d.ostatnieUrzadzenie
+          && d.usunieteUrzadzenie in r.urzdzenia
+          && !(d.usunieteUrzadzenie in d.urzdzenia)
+          && d.usunieteUrzadzenie in kl
+          && r.urzdzenia[d.usunieteUrzadzenie] <= r.urzdzenia[inny]
+          && d.urzdzenia.diff(r.urzdzenia).affectedKeys().hasOnly([d.ostatnieUrzadzenie, d.usunieteUrzadzenie]);
+      }
+
       allow read: if zalogowany();
 
       allow create: if zalogowany() && moj() == uid
@@ -98,13 +128,13 @@ service cloud.firestore {
             && request.resource.data.foto is string)
           ||
           (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['urzdzenia','ostatnieUrzadzenie'])
-            && request.resource.data.urzdzenia is map
-            && request.resource.data.urzdzenia.keys().size() <= 2
-            && poprawneUrzadzenie(request.resource.data.ostatnieUrzadzenie)
-            && request.resource.data.ostatnieUrzadzenie in request.resource.data.urzdzenia
-            && !(request.resource.data.ostatnieUrzadzenie in resource.data.urzdzenia)
-            && request.resource.data.urzdzenia[request.resource.data.ostatnieUrzadzenie] == request.time
+            && rejestracjaNowego()
             && request.resource.data.urzdzenia.diff(resource.data.urzdzenia).affectedKeys().hasOnly([request.resource.data.ostatnieUrzadzenie]))
+          ||
+          // logowanie na nowym urządzeniu przy pełnych 2 slotach: wchodzi nowe, wypada najstarsze
+          (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['urzdzenia','ostatnieUrzadzenie','usunieteUrzadzenie'])
+            && rejestracjaNowego()
+            && ewykcjaNajstarszego())
           ||
           (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['urzdzenia','usunieteUrzadzenie'])
             && poprawneUrzadzenie(request.resource.data.usunieteUrzadzenie)
