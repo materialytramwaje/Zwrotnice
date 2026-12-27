@@ -22,6 +22,13 @@ i poprawki społeczności. Działa w przeglądarce (GitHub Pages) jako statyczna
   - zmiana kierunku odnogi przyciskami LEWO / PROSTO / PRAWO (działa jak kliknięcie kierunku w widoku jazdy: lokalnie od razu + cichy test w społeczności, jeśli jesteś zalogowany na postoju),
   - **własne zwrotnice dodatkowe** (pomarańczowe punkty) — dla miejsc, których nie ma w danych tras: „➕ Dodaj zwrotnicę”, klikasz na mapie; potem dodajesz odnogi („➕ Dodaj odnogę”), ustawiasz dojazd („🎯 Kliknij skąd nadjeżdża” lub obrót ±15°), domyślny kierunek, opcjonalnie linie (bez zaznaczenia = wszystkie) i usuwasz zbędne,
   - punkt można przeciągnąć, aby poprawić położenie,
+  - **linie torowe z OpenStreetMap** (fioletowe; pobierane przez Overpass API — przycisk „🔄 Pobierz / odśwież linie OSM z widoku”, bufor w `localStorage.zosm` na 7 dni, przy przeciążonym serwerze zapasowy `overpass.kumi.systems`):
+    - „➕ Dodaj zwrotnicę” przyciąga punkt do najbliższej linii torowej (do 18 m) i bierze z niej kierunek dojazdu,
+    - „🎯 Kliknij skąd nadjeżdża (dojazd)” — klikasz linię OSM z tyłu zwrotnicy; dojazd ustawia się wzdłuż tej linii (kierunek jazdy w stronę zwrotnicy), a kierunki odnóg są przeliczane,
+    - „➕ Dodaj odnogę z linii OSM” — klikasz linię OSM, w którą odchodzi dalszy tor (dalszy kierunek); odnoga dostaje rzeczywisty kształt tej linii (do ok. 230 m, maks. 40 punktów), a LEWO/PROSTO/PRAWO liczy się z geometrii toru ok. 110 m od zwrotnicy względem dojazdu; istniejąca odnoga o tym samym kierunku jest zastępowana nową,
+    - gdy w pobliżu kliknięcia nie ma linii OSM, edytor działa jak dawniej (prosta odnoga w stronę kliknięcia),
+    - „↺/↻ ±15°” i „⇄ 180°” zmieniają dojazd i przeliczają odnogi, „🔄 Przelicz odnogi” przelicza ręcznie (np. po ręcznej zmianie), „📌 Przyciągnij do linii OSM” poprawia położenie punktu; przeciąganie także przyciąga do linii (do 12 m),
+    - linie OSM wymagają internetu; bez nich (lub offline) edytor i zapisane zwrotnice działają dalej,
   - zwrotnica dodatkowa jest automatycznie wpinana w trasę, gdy trasa przechodzi w tym samym kierunku w promieniu 25 m i nie ma tam już własnej zwrotnicy (do 70° różnicy azymutu); dostaje identyfikator `x…`,
   - dodatkowe zwrotnice zapisują się w tej przeglądarce (`localStorage.zdodatkowe`) i można je przenieść między urządzeniami: „⬇ Eksportuj dodatkowe” / „⬆ Wczytaj dodatkowe” (`zwrotnice-dodatkowe.json`),
   - dodatki lokalne nie trafiają automatycznie do chmury — jeśli chcesz, wgraj plik do repo albo podeślij do dopisania w dane tras.

@@ -204,7 +204,7 @@ $('mapb').onclick = () => {
     const u = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 20, maxNativeZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
     const sat = L.tileLayer.wms('https://mapy.geoportal.gov.pl/wss/service/PZGIK/ORTO/WMS/StandardResolution', { layers: 'Raster', format: 'image/jpeg', maxZoom: 20, attribution: 'Geoportal.gov.pl' }).addTo(map);
     L.control.layers({ 'Ulice': u, 'Satelita': sat }, null, { collapsed: false }).addTo(map); layer = L.layerGroup().addTo(map);
-    map.on('click', klikNaMapie)
+    map.on('click', klikNaMapie); map.on('moveend', rysujOsm)
   }
   if (el && map.hasLayer(el)) { c.hidden = false; return } map.invalidateSize(); show(); c.scrollIntoView()
 };
@@ -298,6 +298,223 @@ function liniePrzyPunkcie(q, h) {
   return [...s].sort((a, b) => a - b)
 }
 
+/* ============================================================
+   LINIE TOROWE Z OPENSTREETMAP (Overpass API)
+   Edytor używa ich do: przyciągania zwrotnicy do toru, kierunku dojazdu
+   oraz kształtu odnóg (dalszych kierunków) branych z rzeczywistych linii OSM.
+   ============================================================ */
+const OSM_API = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'], OSM_MAX = 3000, OSM_CACHE_MS = 7 * 24 * 60 * 60 * 1000;
+let osmWays = [], osmIds = new Set(), osmObszary = [], osmWidoczne = true, osmEl = null, osmPobiera = null, osmBlad = '', osmBladCzas = 0, osmInfo = '';
+const osmDostepne = () => osmWidoczne && osmWays.length > 0;
+
+function bboxWokol(p, r) { const d = r || 0.003; return [p[0] - d, p[1] - d * 1.6, p[0] + d, p[1] + d * 1.6] }
+function bboxWidoku(pad) { const b = map.getBounds(), d = pad || 0; return [b.getSouth() - d, b.getWest() - d * 1.6, b.getNorth() + d, b.getEast() + d * 1.6] }
+const osmZakres = b => osmObszary.some(a => a[0] <= b[0] && a[1] <= b[1] && a[2] >= b[2] && a[3] >= b[3]);
+
+function osmZapytanie(b) {
+  const [s, w, n, e] = b.map(x => x.toFixed(5));
+  return `[out:json][timeout:25];(way["railway"="tram"](${s},${w},${n},${e});way["railway"="light_rail"](${s},${w},${n},${e});way["tram"="yes"](${s},${w},${n},${e}););out body geom;`
+}
+function osmDodajWay(id, tags, pts) {
+  if (osmIds.has(id) || !pts || pts.length < 2 || osmWays.length >= OSM_MAX) return false;
+  const o = (tags && (tags.oneway === 'yes' || tags.oneway === '1' || tags.oneway === 'true')) ? 1 : 0;
+  const p = pts.map(q => [q[0], q[1]]);
+  let s = p[0][0], n = p[0][0], w = p[0][1], e = p[0][1];
+  for (let k = 1; k < p.length; k++) { if (p[k][0] < s) s = p[k][0]; if (p[k][0] > n) n = p[k][0]; if (p[k][1] < w) w = p[k][1]; if (p[k][1] > e) e = p[k][1] }
+  osmWays.push({ i: id, o, p, b: [s, w, n, e] }); osmIds.add(id);
+  return true
+}
+function osmWczytajCache() {
+  if (osmWays.length) return;
+  try {
+    const j = JSON.parse(localStorage.zosm || 'null');
+    if (!j || !Array.isArray(j.w) || !j.t || Date.now() - j.t > OSM_CACHE_MS) return;
+    j.w.forEach(a => { if (Array.isArray(a) && Array.isArray(a[2])) osmDodajWay(a[0], a[1] ? { oneway: 'yes' } : null, a[2]) });
+    if (Array.isArray(j.obszary)) osmObszary = j.obszary.filter(a => Array.isArray(a) && a.length === 4);
+    if (osmWays.length) osmInfo = `Linie OSM: ${osmWays.length} odcinków torowych (z pamięci przeglądarki).`
+  } catch (e) {}
+}
+function osmZapiszCache() {
+  try {
+    const w = osmWays.map(x => [x.i, x.o, x.p.map(p => [+p[0].toFixed(6), +p[1].toFixed(6)])]);
+    const s = JSON.stringify({ t: Date.now(), obszary: osmObszary, w });
+    if (s.length < 3500000) localStorage.zosm = s
+  } catch (e) {}
+}
+function rysujOsm() {
+  if (!osmEl || !map) return;
+  osmEl.clearLayers();
+  if (!osmWidoczne || !el || !map.hasLayer(el) || !osmWays.length) return;
+  const b = map.getBounds().pad(0.03), s = b.getSouth(), w = b.getWest(), n = b.getNorth(), e = b.getEast();
+  for (const way of osmWays) {
+    if (way.b[2] < s || way.b[0] > n || way.b[3] < w || way.b[1] > e) continue;
+    L.polyline(way.p, { color: '#7b1fa2', weight: 3, opacity: 0.55, interactive: false }).addTo(osmEl)
+  }
+}
+async function osmZapytajSerwer(q, url) {
+  const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), 30000);
+  try {
+    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'data=' + encodeURIComponent(q), signal: ctrl.signal });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return await r.json()
+  } catch (e) { throw (e && e.name === 'AbortError') ? new Error('przekroczono czas') : e }
+  finally { clearTimeout(timer) }
+}
+function osmPobierz(bbox) {
+  if (osmPobiera) return osmPobiera;
+  osmInfo = 'Pobieram linie torowe z OpenStreetMap…'; osmBlad = '';
+  if (el && map && map.hasLayer(el)) paint();
+  const q = osmZapytanie(bbox);
+  osmPobiera = (async () => {
+    let ost = null;
+    for (const url of OSM_API) { try { return await osmZapytajSerwer(q, url) } catch (e) { ost = e } }
+    throw ost || new Error('brak połączenia')
+  })().then(j => {
+    let nowe = 0;
+    (j.elements || []).forEach(x => { if (x.type === 'way' && Array.isArray(x.geometry) && osmDodajWay(x.id, x.tags, x.geometry.map(g => [g.lat, g.lon]))) nowe++ });
+    if (!osmZakres(bbox)) { osmObszary.push(bbox.slice()); if (osmObszary.length > 12) osmObszary.shift() }
+    osmInfo = `Linie OSM: ${osmWays.length} odcinków torowych (teraz pobrano ${nowe}).`;
+    osmZapiszCache(); rysujOsm(); if (el && map && map.hasLayer(el)) paint();
+    return true
+  }).catch(e => {
+    osmBlad = 'Nie udało się pobrać linii OSM: ' + ((e && e.message) || e);
+    osmBladCzas = Date.now(); osmInfo = ''; if (el && map && map.hasLayer(el)) paint();
+    return false
+  }).finally(() => { osmPobiera = null });
+  return osmPobiera
+}
+async function osmZapewnij(bbox) {
+  if (osmZakres(bbox)) return;
+  if (osmPobiera) { await osmPobiera; if (osmZakres(bbox)) return }
+  if (osmBlad && Date.now() - osmBladCzas < 60000) return;
+  const d = 0.0015;
+  await osmPobierz([bbox[0] - d, bbox[1] - d * 1.6, bbox[2] + d, bbox[3] + d * 1.6])
+}
+
+/* geometria na liniach OSM */
+function rzut(q, a, b) {
+  const x = (b[0] - a[0]) * 111320, y = (b[1] - a[1]) * 68100, u = (q[0] - a[0]) * 111320, v = (q[1] - a[1]) * 68100;
+  const f = Math.max(0, Math.min(1, (u * x + v * y) / (x * x + y * y || 1)));
+  return { f, d: Math.hypot(u - f * x, v - f * y), p: [a[0] + f * (b[0] - a[0]), a[1] + f * (b[1] - a[1])] }
+}
+function osmNajblizszy(q, maxM) {
+  let best = null;
+  for (const w of osmWays) for (let j = 1; j < w.p.length; j++) {
+    const r = rzut(q, w.p[j - 1], w.p[j]);
+    if (r.d <= maxM && (!best || r.d < best.d)) best = { w, j, f: r.f, d: r.d, p: r.p }
+  }
+  return best
+}
+function wayS(w, j, f) { let s = 0; for (let k = 1; k < j; k++) s += m(w.p[k - 1], w.p[k]); return s + m(w.p[j - 1], w.p[j]) * f }
+function wayDlugosc(w) { let d = 0; for (let k = 1; k < w.p.length; k++) d += m(w.p[k - 1], w.p[k]); return d }
+function wayPunkt(w, s) {
+  if (s <= 0) return w.p[0].slice();
+  let d = 0;
+  for (let k = 1; k < w.p.length; k++) {
+    const dl = m(w.p[k - 1], w.p[k]);
+    if (d + dl >= s) { const f = dl ? (s - d) / dl : 0; return [w.p[k - 1][0] + f * (w.p[k][0] - w.p[k - 1][0]), w.p[k - 1][1] + f * (w.p[k][1] - w.p[k - 1][1])] }
+    d += dl
+  }
+  return w.p[w.p.length - 1].slice()
+}
+function wayNajblizej(w, q) {
+  let best = null;
+  for (let j = 1; j < w.p.length; j++) {
+    const r = rzut(q, w.p[j - 1], w.p[j]);
+    if (!best || r.d < best.d) best = { d: r.d, s: wayS(w, j, r.f), p: r.p }
+  }
+  return best
+}
+function wayFragment(w, s0, s1, maxM) {
+  const L = wayDlugosc(w); s0 = Math.max(0, Math.min(L, s0)); s1 = Math.max(s0, Math.min(L, s1));
+  const koniec = Math.min(s1, s0 + (maxM || 220)), out = [wayPunkt(w, s0)];
+  let d = 0;
+  for (let k = 1; k < w.p.length; k++) {
+    if (d > s0 + 0.01 && d < koniec - 0.01) out.push(w.p[k].slice());
+    d += m(w.p[k - 1], w.p[k])
+  }
+  const p1 = wayPunkt(w, koniec);
+  if (m(out[out.length - 1], p1) > 0.5) out.push(p1);
+  if (out.length <= 40) return out;
+  const krok = Math.ceil(out.length / 39), rz = [];
+  for (let k = 0; k < out.length; k += krok) rz.push(out[k]);
+  if (rz[rz.length - 1] !== out[out.length - 1]) rz.push(out[out.length - 1]);
+  return rz.slice(0, 40)
+}
+function punktNaPolilinii(p, dyst) {
+  let d = 0;
+  for (let k = 1; k < p.length; k++) {
+    const dl = m(p[k - 1], p[k]);
+    if (d + dl >= dyst) { const f = dl ? (dyst - d) / dl : 0; return [p[k - 1][0] + f * (p[k][0] - p[k - 1][0]), p[k - 1][1] + f * (p[k][1] - p[k - 1][1])] }
+    d += dl
+  }
+  return p[p.length - 1]
+}
+/* azymut jazdy wzdłuż way w punkcie s: z OSM (kolejność punktów; dla oneway=yes to kierunek jazdy) */
+function kierunekZOsm(w, s) {
+  const L = wayDlugosc(w), d = 14, a = wayPunkt(w, Math.max(0, s - d)), b = wayPunkt(w, Math.min(L, s + d));
+  return m(a, b) > 0.5 ? brg(a, b) : null
+}
+
+/* kierunek dojazdu z linii OSM: od klikniętego miejsca wzdłuż toru do zwrotnicy; null gdy brak linii */
+function osmKierunekDojazdu(e, q) {
+  const o = osmNajblizszy(q, 25); if (!o) return null;
+  const sK = wayS(o.w, o.j, o.f), nn = wayNajblizej(o.w, e.n);
+  if (!nn || nn.d > 45) return null;
+  const sN = nn.s;
+  if (Math.abs(sK - sN) < 4) return kierunekZOsm(o.w, sN);
+  const a = wayPunkt(o.w, sN + (sK > sN ? 12 : -12)), b = wayPunkt(o.w, sN);
+  return m(a, b) > 0.5 ? brg(a, b) : kierunekZOsm(o.w, sN)
+}
+/* odnoga (dalszy kierunek) z linii OSM: wycinek toru od zwrotnicy w stronę kliknięcia */
+function osmOdnoga(e, q) {
+  const o = osmNajblizszy(q, 25); if (!o) return null;
+  const nn = wayNajblizej(o.w, e.n); if (!nn || nn.d > 45) return null;
+  const sK = wayS(o.w, o.j, o.f), sN = nn.s, dyst = Math.abs(sK - sN);
+  const L = Math.max(140, Math.min(230, dyst + 60));
+  let p = sK >= sN ? wayFragment(o.w, sN, sN + L, L) : wayFragment(o.w, sN - L, sN, L).reverse();
+  if (p.length < 2) return null;
+  p[0] = e.n.slice();
+  const dl = m(p[0], p[p.length - 1]); if (dl < 15) return null;
+  return { p, d: kierOdnogi(e.h, p), h: brg(p[0], punktNaPolilinii(p, Math.min(110, dl * 0.8))) }
+}
+/* LEWO/PROSTO/PRAWO odnogi: azymut kawałka toru ~110 m od zwrotnicy względem kierunku dojazdu */
+function kierOdnogi(h, p) {
+  const dl = m(p[0], p[p.length - 1]); if (dl < 3) return 'PROSTO';
+  return kierZGeometrii(h, brg(p[0], punktNaPolilinii(p, Math.min(110, dl * 0.8))))
+}
+/* przelicza etykiety LEWO/PROSTO/PRAWO odnóg na podstawie ich geometrii i kierunku dojazdu e.h */
+function przeliczOdnogi(e) {
+  e.b.forEach(b => { if (b.p.length >= 2) b.d = kierOdnogi(e.h, b.p) })
+}
+/* zmiana kierunku dojazdu: przelicza kierunki odnóg wyliczonych z geometrii */
+function zmienDojazd(e, nowyH) {
+  e.h = ((nowyH % 360) + 360) % 360;
+  przeliczOdnogi(e); zapiszDodatkowe(); paint()
+}
+/* przyciąga zwrotnicę dodatkową do najbliższej linii OSM (do 25 m) */
+function przysnijDoOsm() {
+  const g = sel && sel.extra ? sel : null; if (!g) return;
+  const e = g.extra, o = osmDostepne() ? osmNajblizszy(e.n, 25) : null;
+  if (!o) { msg(osmDostepne() ? 'Brak linii OSM w promieniu 25 m od zwrotnicy.' : 'Linie OSM nie są wczytane — kliknij „Pobierz / odśwież linie OSM z widoku”.'); return }
+  e.n = o.p.slice(); e.b.forEach(b => { b.p[0] = e.n });
+  zapiszDodatkowe(); paint(); msg('Przyciągnięto zwrotnicę do linii OSM.')
+}
+/* sterowanie warstwą OSM w panelu edytora */
+function osmSterowanie(panel) {
+  const box = document.createElement('div'); box.style.marginTop = '12px';
+  const lab = document.createElement('label'); lab.style.cssText = 'font-size:14px;display:flex;align-items:center;gap:6px';
+  const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = osmWidoczne; cb.style.cssText = 'width:auto;margin:0';
+  cb.onchange = () => { osmWidoczne = cb.checked; rysujOsm(); paint() };
+  lab.append(cb, document.createTextNode('Pokaż linie torowe z OpenStreetMap (fioletowe)'));
+  box.append(lab);
+  box.append(wiersz(przycisk('🔄 Pobierz / odśwież linie OSM z widoku', () => { osmBlad = ''; osmPobierz(bboxWidoku(0.15)) })));
+  const st = document.createElement('p'); st.className = 'sub'; st.style.margin = '4px 0 0';
+  st.textContent = (osmInfo || (osmWays.length ? `Linie OSM: ${osmWays.length} odcinków torowych w pamięci.` : 'Linie OSM nie są jeszcze wczytane.')) + (osmBlad ? ' ' + osmBlad : '');
+  box.append(st);
+  panel.append(box)
+}
+
 function zapiszDodatkowe() {
   try { localStorage.zdodatkowe = JSON.stringify(dodatki) } catch (e) {}
   if (el) {
@@ -340,22 +557,47 @@ function wczytajDodatkowe() {
 
 function klikNaMapie(ev) {
   if (!tryb || !el || !map.hasLayer(el)) return;
-  const q = [ev.latlng.lat, ev.latlng.lng];
+  const q0 = [ev.latlng.lat, ev.latlng.lng];
   if (tryb === 'punkt') {
-    const naj = najblizszyOdcinek(q, 40), h = naj ? naj.h : 0;
+    let q = q0, h, zOsm = false;
+    const o = osmDostepne() ? osmNajblizszy(q0, 18) : null;
+    if (o) {
+      zOsm = true; q = o.p.slice();
+      const hOsm = kierunekZOsm(o.w, wayS(o.w, o.j, o.f)), naj = najblizszyOdcinek(q, 40);
+      if (hOsm == null) h = naj ? naj.h : 0;
+      else if (naj && Math.abs(dif(hOsm, naj.h)) > 90) h = (hOsm + 180) % 360;   // np. kliknięto odnogę wychodzącą ze zwrotnicy
+      else h = hOsm
+    } else { const naj = najblizszyOdcinek(q0, 40); h = naj ? naj.h : 0 }
     const e = { id: nowyIdDodatku(), n: q, h, def: 'PROSTO', b: [], linie: liniePrzyPunkcie(q, h) };
     dodatki.push(e); tryb = null; zapiszDodatkowe(); G = groups();
     sel = G.find(x => x.extra && x.extra.id === e.id) || null;
-    paint(); msg('Dodano zwrotnicę. Dodaj odnogi i sprawdź dojazd.')
+    paint();
+    if (el && map && map.hasLayer(el)) osmZapewnij(bboxWokol(q, 0.004));
+    msg(zOsm ? 'Dodano zwrotnicę na linii OSM. Ustaw dojazd i dodaj odnogi, klikając linie OSM.' : 'Dodano zwrotnicę. Dodaj odnogi i sprawdź dojazd.')
   } else if (tryb === 'odnoga') {
     const g = sel && sel.extra ? sel : null; if (!g) { tryb = null; paint(); return }
-    const e = g.extra, kat = brg(e.n, q), d = Math.max(80, Math.min(250, Math.round(m(e.n, q) / 10) * 10));
-    e.b.push({ d: kierZGeometrii(e.h, kat), p: liniaOdnogi(e.n, q, d) });
-    tryb = null; zapiszDodatkowe(); paint(); msg(`Dodano odnogę (${e.b[e.b.length - 1].d}).`)
+    const e = g.extra, o = osmDostepne() ? osmOdnoga(e, q0) : null;
+    if (o) {
+      const istn = e.b.findIndex(b => b.d === o.d), pierwsza = e.b.length === 0;
+      if (istn < 0 && e.b.length >= 8) { msg('Zwrotnica może mieć najwyżej 8 odnóg — usuń zbędną.'); return }
+      if (istn >= 0) e.b[istn] = { d: o.d, p: o.p }; else e.b.push({ d: o.d, p: o.p });
+      if (pierwsza) e.def = o.d;
+      tryb = null; zapiszDodatkowe(); paint();
+      msg(`${istn >= 0 ? 'Zaktualizowano' : 'Dodano'} odnogę ${o.d} z linii OSM${pierwsza ? ' (domyślny kierunek: ' + o.d + ')' : ''}.`)
+    } else {
+      if (m(q0, e.n) < 5) { msg('Kliknij dalej od zwrotnicy albo na linię OSM.'); return }
+      if (e.b.length >= 8) { msg('Zwrotnica może mieć najwyżej 8 odnóg — usuń zbędną.'); return }
+      const kat = brg(e.n, q0), d = Math.max(80, Math.min(250, Math.round(m(e.n, q0) / 10) * 10)), kier = kierZGeometrii(e.h, kat), pierwsza = e.b.length === 0;
+      e.b.push({ d: kier, p: liniaOdnogi(e.n, q0, d) });
+      if (pierwsza) e.def = kier;
+      tryb = null; zapiszDodatkowe(); paint(); msg(`Dodano odnogę (${kier}) — bez linii OSM w pobliżu.`)
+    }
   } else if (tryb === 'dojazd') {
     const e = sel && sel.extra ? sel.extra : null; if (!e) { tryb = null; paint(); return }
-    if (m(q, e.n) < 5) { msg('Kliknij dalej od zwrotnicy.'); return }
-    e.h = brg(q, e.n); tryb = null; zapiszDodatkowe(); paint(); msg('Ustawiono kierunek dojazdu.')
+    const hOsm = osmDostepne() ? osmKierunekDojazdu(e, q0) : null;
+    if (hOsm != null) { tryb = null; zmienDojazd(e, hOsm); msg('Ustawiono kierunek dojazdu z linii OSM (kierunki odnóg przeliczone).') }
+    else if (m(q0, e.n) < 5) msg('Kliknij dalej od zwrotnicy albo na linię OSM.')
+    else { tryb = null; zmienDojazd(e, brg(q0, e.n)); msg('Ustawiono kierunek dojazdu (bez linii OSM w pobliżu).') }
   }
 }
 
@@ -384,7 +626,8 @@ function akapit(tekst, klasa) { const p = document.createElement('p'); if (klasa
 function wybierz(x) {
   sel = x; tryb = null;
   if (map && x.n) map.setView(x.n, Math.max(map.getZoom(), 19));
-  paint()
+  paint();
+  if (x.n && el && map && map.hasLayer(el)) osmZapewnij(bboxWokol(x.n, 0.004))
 }
 
 function paint() {
@@ -400,7 +643,7 @@ function paintLista(panel) {
   panel.append(akapit(`Wybierz niebieski punkt na mapie (${G.length} zwrotnic). Pomarańczowe to Twoje dodatkowe zwrotnice (${dodatki.length}).`));
   G.forEach(x => L.circleMarker(x.n, { radius: 9, color: '#000', weight: 2, fillColor: x.extra ? KOL_DOD : '#1e6fd9', fillOpacity: 1, bubblingMouseEvents: false }).on('click', () => wybierz(x)).addTo(el));
   if (tryb === 'punkt') {
-    panel.append(akapit('Kliknij na mapie miejsce, w którym jest zwrotnica.', 'sub'));
+    panel.append(akapit('Kliknij na mapie miejsce, w którym jest zwrotnica. Jeśli w pobliżu jest linia OSM (fioletowa), punkt zostanie do niej przyciągnięty, a kierunek dojazdu wzięty z toru.', 'sub'));
     panel.append(wiersz(przycisk('Anuluj', () => { tryb = null; paint() })))
   } else {
     panel.append(wiersz(przycisk('➕ Dodaj zwrotnicę (kliknij na mapie)', () => { sel = null; tryb = 'punkt'; paint() })))
@@ -410,6 +653,7 @@ function paintLista(panel) {
     przycisk('⬇ Eksportuj dodatkowe', eksportujDodatkowe),
     przycisk('⬆ Wczytaj dodatkowe', wczytajDodatkowe)
   ));
+  osmSterowanie(panel);
   if (dodatki.length) {
     dodatki.forEach((e, k) => {
       const r = document.createElement('div'); r.className = 'row'; r.style.marginTop = '6px';
@@ -446,20 +690,27 @@ function paintDodatek(panel, g) {
     icon: L.divIcon({ className: '', html: `<b style="display:block;width:18px;height:18px;background:${KOL_DOD};border:2px solid #000;border-radius:50%"></b>`, iconSize: [18, 18], iconAnchor: [9, 9] })
   }).on('dragend', ev => {
     const p = ev.target.getLatLng(); e.n = [p.lat, p.lng];
+    let zOsm = false;
+    if (osmDostepne()) { const o = osmNajblizszy(e.n, 12); if (o) { e.n = o.p.slice(); zOsm = true } }
     e.b.forEach(b => { b.p[0] = e.n });
-    zapiszDodatkowe(); paint(); msg('Przesunięto zwrotnicę.')
+    zapiszDodatkowe(); paint(); msg(zOsm ? 'Przesunięto zwrotnicę (przyciągnięto do linii OSM).' : 'Przesunięto zwrotnicę.')
   }).addTo(el);
 
   panel.append(akapit('Twoja zwrotnica dodatkowa', 'sub'));
-  panel.append(akapit('Przeciągnij pomarańczowy punkt, aby poprawić położenie. Czarny przerywany odcinek to dojazd (kierunek jazdy).', 'sub'));
+  panel.append(akapit('Przeciągnij pomarańczowy punkt, aby poprawić położenie (przyciąga się do linii OSM). Czarny przerywany odcinek to dojazd (kierunek jazdy). Fioletowe linie to tory tramwajowe z OpenStreetMap.', 'sub'));
   panel.append(wiersz(
-    przycisk('↺ Obróć dojazd −15°', () => { e.h = (e.h + 345) % 360; zapiszDodatkowe(); paint() }),
-    przycisk('↻ Obróć dojazd +15°', () => { e.h = (e.h + 15) % 360; zapiszDodatkowe(); paint() })
+    przycisk('↺ Obróć −15°', () => zmienDojazd(e, e.h + 345)),
+    przycisk('↻ Obróć +15°', () => zmienDojazd(e, e.h + 15)),
+    przycisk('⇄ 180°', () => zmienDojazd(e, e.h + 180))
+  ));
+  panel.append(wiersz(
+    przycisk('📌 Przyciągnij do linii OSM', przysnijDoOsm),
+    przycisk('🔄 Przelicz odnogi', () => { przeliczOdnogi(e); zapiszDodatkowe(); paint(); msg('Przeliczono kierunki odnóg z geometrii.') })
   ));
   if (tryb === 'dojazd') {
-    panel.append(akapit('Kliknij na mapie punkt, od którego tramwaj podjeżdża do zwrotnicy.', 'sub'));
+    panel.append(akapit('Kliknij na mapie linię OSM (albo dowolny punkt), od którego tramwaj podjeżdża do zwrotnicy — kierunek zostanie wzięty z linii.', 'sub'));
     panel.append(wiersz(przycisk('Anuluj', () => { tryb = null; paint() })))
-  } else panel.append(wiersz(przycisk('🎯 Kliknij skąd nadjeżdża', () => { tryb = 'dojazd'; paint() })));
+  } else panel.append(wiersz(przycisk('🎯 Kliknij skąd nadjeżdża (dojazd)', () => { tryb = 'dojazd'; paint() })));
 
   panel.append(akapit('Domyślny kierunek (pokazywany, dopóki nie ma zatwierdzonej poprawki):'));
   panel.append(wiersz(...KIER.map(v => przycisk(v, () => { e.def = v; zapiszDodatkowe(); paint() }, v === e.def ? v : ''))));
@@ -473,9 +724,9 @@ function paintDodatek(panel, g) {
     panel.append(w)
   });
   if (tryb === 'odnoga') {
-    panel.append(akapit('Kliknij na mapie kierunek, w którym odchodzi odnoga (kolor dobierze się z geometrii).', 'sub'));
+    panel.append(akapit('Kliknij na mapie linię OSM, w którą odchodzi dalszy tor (odnogę) — kształt i kierunek (LEWO/PROSTO/PRAWO) zostaną wzięte z tej linii względem dojazdu.', 'sub'));
     panel.append(wiersz(przycisk('Anuluj', () => { tryb = null; paint() })))
-  } else panel.append(wiersz(przycisk('➕ Dodaj odnogę (kliknij na mapie)', () => { tryb = 'odnoga'; paint() })));
+  } else panel.append(wiersz(przycisk('➕ Dodaj odnogę z linii OSM', () => { tryb = 'odnoga'; paint() })));
 
   const det = document.createElement('details'); det.style.margin = '8px 0';
   const sum = document.createElement('summary');
@@ -496,6 +747,7 @@ function paintDodatek(panel, g) {
   });
   det.append(siatka); panel.append(det);
   panel.append(akapit('Zaznacz linie, których dotyczy ta zwrotnica. Brak zaznaczonych = wszystkie linie przejeżdżające tędy w tym kierunku.', 'sub'));
+  osmSterowanie(panel);
 
   panel.append(wiersz(
     przycisk('🗑 Usuń zwrotnicę', () => { if (confirm('Usunąć tę dodatkową zwrotnicę?')) { dodatki = dodatki.filter(x => x.id !== e.id); sel = null; tryb = null; zapiszDodatkowe(); G = groups(); paint(); msg('Usunięto dodatkową zwrotnicę.') } }),
@@ -504,11 +756,19 @@ function paintDodatek(panel, g) {
 }
 
 $('edit').onclick = () => {
-  if (el && map && map.hasLayer(el)) { tryb = null; map.removeLayer(el); layer.addTo(map); $('panel').innerHTML = ''; $('edit').textContent = '✏️ Edytuj zwrotnice na mapie'; show(); return }
+  if (el && map && map.hasLayer(el)) {
+    tryb = null; map.removeLayer(el); if (osmEl) map.removeLayer(osmEl); layer.addTo(map);
+    $('panel').innerHTML = ''; $('edit').textContent = '✏️ Edytuj zwrotnice na mapie'; show(); return
+  }
   if ($('c').hidden || !map) $('mapb').click();
   if (el && map && map.hasLayer(el)) return;
-  G = groups(); el = el || L.layerGroup(); map.removeLayer(layer); el.addTo(map); sel = null; tryb = null;
-  $('edit').textContent = '✅ Zakończ edycję'; map.setZoom(17); paint(); $('c').scrollIntoView()
+  G = groups(); el = el || L.layerGroup(); osmEl = osmEl || L.layerGroup();
+  map.removeLayer(layer); if (osmWidoczne) osmEl.addTo(map); el.addTo(map); sel = null; tryb = null;
+  $('edit').textContent = '✅ Zakończ edycję'; map.setZoom(17);
+  if (!osmWays.length) osmWczytajCache();
+  rysujOsm(); paint(); $('c').scrollIntoView();
+  const s0 = R && R[4] && R[4][i] ? [R[4][i][2], R[4][i][3]] : null;
+  osmZapewnij(s0 ? bboxWokol(s0, 0.0035) : bboxWidoku(0.12)).then(rysujOsm)
 };
 
 /* ============================================================
