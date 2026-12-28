@@ -9,7 +9,7 @@ body{margin:0 auto;padding:8px;max-width:520px;background:var(--bg);color:var(--
 select,button{font:inherit;border:0;border-radius:12px;background:var(--card);color:var(--fg);padding:12px}
 select{width:100%}#sig{display:flex;gap:8px;height:52vh;min-height:300px;margin:8px 0}
 .LEWO{background:#c62828!important;color:#fff!important}.PROSTO{background:#f5c400!important;color:#111!important}.PRAWO{background:#1b7f3b!important;color:#fff!important}
-#big{flex:3;border-radius:16px;display:flex;flex-direction:column;justify-content:center;align-items:center;font-weight:800;font-size:44px}#big span{font-size:150px;line-height:1}#distance{text-align:center;font-size:28px;font-weight:700;min-height:36px;margin:6px 0}
+#big{flex:3;border-radius:16px;display:flex;flex-direction:column;justify-content:center;align-items:center;font-weight:800;font-size:44px}#big .signal-icon{display:block;font-size:150px;line-height:1;order:1}#big .signal-label{display:block;order:2;margin-top:4px}#distance{text-align:center;font-size:clamp(38px,8vw,54px);line-height:1.15;font-weight:800;min-height:44px;margin:10px 0;padding:8px 12px;border-radius:12px;background:var(--card)}
 #alt{flex:1;display:flex;flex-direction:column;gap:8px}#alt button{flex:1;font-weight:700;font-size:16px;padding:4px}
 .row{display:flex;gap:8px}.row button{flex:1}#c{height:60vh;border-radius:12px;margin-top:8px}p{margin:8px 0}
 #konto{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0;font-size:15px}
@@ -43,8 +43,8 @@ const T=[["1","Annopol","P+R Aleja Krakowska",[[52.29867,21.02178],[52.29846,21.
    ============================================================ */
 
 /* ---------- stan lokalny ---------- */
-let fix = {}, ri = 0;
-try { fix = JSON.parse(localStorage.zfix || '{}'); ri = +localStorage.zr || 0 } catch (e) {}
+let fix = {}, ri = 0, wi = 0;
+try { fix = JSON.parse(localStorage.zfix || '{}'); wi = +localStorage.zw || 0 } catch (e) {}
 let shared = {};       // poprawki.json (statyczny plik w repozytorium)
 let zatw = {};         // zatwierdzone poprawki społeczności: id zwrotnicy -> kierunek
 let dodatki = [];      // własne (dodatkowe) zwrotnice dodane na mapie: localStorage.zdodatkowe
@@ -69,7 +69,22 @@ let R, P, A, pos = null, i = 0, manual = false, hold = null, map, layer, dots = 
 const m = (a, b) => Math.hypot((a[0] - b[0]) * 111320, (a[1] - b[1]) * 68100);
 const msg = t => { $('msg').textContent = t };
 
-T.forEach((t, k) => $('r').add(new Option(`${t[0]}: ${t[1]} → ${t[2]}`, k)));
+/* Jeden wariant obejmuje oba kierunki tej samej relacji.
+   Kurs skrócony ma inne końcówki, więc tworzy osobny wariant. */
+const WARIANTY = [], wariantyWgKlucza = new Map();
+T.forEach((t, k) => {
+  const klucz = `${t[0]}|${[String(t[1]), String(t[2])].sort().join('|')}`;
+  let w = wariantyWgKlucza.get(klucz);
+  if (!w) {
+    w = { linia: String(t[0]), od: t[1], do: t[2], trasy: [] };
+    wariantyWgKlucza.set(klucz, w);
+    WARIANTY.push(w)
+  }
+  w.trasy.push(k)
+});
+WARIANTY.forEach((w, k) => $('r').add(new Option(`${w.linia}: ${w.od} ↔ ${w.do}`, k)));
+if (!WARIANTY[wi]) wi = 0;
+if (WARIANTY[wi]) ri = WARIANTY[wi].trasy[0];
 
 /* które linie przejeżdżają przez daną zwrotnicę */
 const LINIE = {};
@@ -113,8 +128,8 @@ $('voice').onclick = () => {
 /* ---------- rysowanie sygnału ---------- */
 function draw() {
   speak(); const s = R[4][i];
-  if (!s) { $('big').className = 'PROSTO'; $('big').textContent = 'Brak zwrotnic'; $('alt').innerHTML = ''; $('distance').textContent = ''; $('info').textContent = ''; return }
-  const d = sig(s); $('big').className = d; $('big').innerHTML = `<span>${ar[d]}</span>${d}`;
+   if (!s) { $('big').className = 'PROSTO'; $('big').textContent = 'Brak zwrotnic'; $('alt').innerHTML = ''; $('distance').textContent = ''; $('info').textContent = ''; return }
+   const d = sig(s); $('big').className = d; $('big').innerHTML = `<span class="signal-icon">${ar[d]}</span><span class="signal-label">${d}</span>`;
   $('alt').innerHTML = Object.keys(ar).filter(x => x !== d).map(x => `<button class="${x}" data-d="${x}">${ar[x]}<br>${x}</button>`).join('');
   const left = pos == null ? null : Math.round(s[0] - pos);
   const zrodlo = bazDef(s[5]) ? 'Poprawka administratora (wspólna).' : fix[s[5]] ? 'Twoja poprawka.' : zatw[s[5]] ? 'Poprawka społeczności (zatwierdzona).' : shared[s[5]] ? 'Poprawka z pliku poprawki.json.' : dodatkiGlobalne.some(e => sidDodatku(e) === s[5]) ? 'Zwrotnica dodatkowa (wspólna).' : dodatki.some(e => sidDodatku(e) === s[5]) ? 'Twoja zwrotnica dodatkowa (lokalna).' : s[4] ? 'Potwierdzona.' : 'Niesprawdzona.';
@@ -131,8 +146,9 @@ function show() {
 }
 
 function load(k) {
-  ri = T[k] ? k : 0; const petla = petlaDlaTrasy(ri); R = Object.assign({}, T[ri], petla ? { 3: petla.P } : {}, { 4: zwrotniceTrasy(ri) }); P = R[3]; A = [0]; for (let j = 1; j < P.length; j++) A.push(A[j - 1] + m(P[j - 1], P[j]));
-  pos = null; i = 0; manual = false; if (hold) { clearTimeout(hold); hold = null } $('r').value = ri; try { localStorage.zr = ri } catch (e) {}
+  wi = WARIANTY[k] ? k : 0; ri = WARIANTY[wi].trasy[0];
+  const petla = petlaDlaTrasy(ri); R = Object.assign({}, T[ri], petla ? { 3: petla.P } : {}, { 4: zwrotniceTrasy(ri) }); P = R[3]; A = [0]; for (let j = 1; j < P.length; j++) A.push(A[j - 1] + m(P[j - 1], P[j]));
+  pos = null; i = 0; manual = false; if (hold) { clearTimeout(hold); hold = null } $('r').value = wi; try { localStorage.zw = wi } catch (e) {}
   show(); draw()
 }
 
@@ -145,6 +161,34 @@ function odswiezZwrotnice() {
   P = R[3]; A = [0]; for (let j = 1; j < P.length; j++) A.push(A[j - 1] + m(P[j - 1], P[j]));
   if (stary) { const k = R[4].findIndex(x => x[5] === stary[5]); i = k >= 0 ? k : Math.max(0, Math.min(R[4].length - 1, i)) }
   draw()
+}
+
+/* Dopasowanie GPS do jednego kierunku wariantu. Zwraca odległość od toru,
+   pozycję wzdłuż trasy i azymut toru w miejscu GPS. */
+function dopasujGps(q, trasa, heading) {
+  const poly = trasa[3]; let best = null, skum = 0;
+  for (let j = 1; j < poly.length; j++) {
+    const a = poly[j - 1], b = poly[j], x = (b[0] - a[0]) * 111320, y = (b[1] - a[1]) * 68100;
+    const u = (q[0] - a[0]) * 111320, v = (q[1] - a[1]) * 68100, dl = Math.hypot(x, y);
+    const f = Math.max(0, Math.min(1, (u * x + v * y) / (dl * dl || 1)));
+    const d = Math.hypot(u - f * x, v - f * y), h = Math.atan2(y, x) * 180 / Math.PI;
+    const koszt = d + (heading == null ? 0 : Math.min(Math.abs(dif(h, heading)), 180) * 0.35);
+    if (!best || koszt < best.koszt) best = { d, s: skum + f * dl, h, koszt };
+    skum += dl;
+  }
+  return best
+}
+
+function wybierzKierunek(q, heading) {
+  const w = WARIANTY[wi]; if (!w || w.trasy.length < 2) return ri;
+  let best = null;
+  w.trasy.forEach(k => {
+    const x = dopasujGps(q, T[k], heading);
+    if (x && (!best || x.koszt < best.x.koszt)) best = { k, x }
+  });
+  if (!best) return ri;
+  const aktualny = dopasujGps(q, T[ri], heading);
+  return aktualny && aktualny.koszt <= best.x.koszt + 10 ? ri : best.k
 }
 
 function auto() {
@@ -179,7 +223,13 @@ function czyStoi() { return postoj && Date.now() - ostatniPomiar < GPS_STALE_MS 
 
 function gps(g) {
   const c = g.coords, q = [c.latitude, c.longitude];
+  const poprzedni = ostatniGps;
+  const heading = (typeof c.heading === 'number' && isFinite(c.heading) && c.heading >= 0)
+    ? c.heading
+    : poprzedni ? brg([poprzedni.lat, poprzedni.lng], q) : null;
   aktualizujRuch(c, Date.now());
+  const kier = wybierzKierunek(q, heading);
+  if (kier !== ri) { ri = kier; const petla = petlaDlaTrasy(ri); R = Object.assign({}, T[ri], petla ? { 3: petla.P } : {}, { 4: zwrotniceTrasy(ri) }); P = R[3]; A = [0]; for (let j = 1; j < P.length; j++) A.push(A[j - 1] + m(P[j - 1], P[j])); i = 0; try { localStorage.zw = wi } catch (e) {} }
   let best = null, bd = 60;
   for (let j = 1; j < P.length; j++) {
     const a = P[j - 1], b = P[j], x = (b[0] - a[0]) * 111320, y = (b[1] - a[1]) * 68100, u = (q[0] - a[0]) * 111320, v = (q[1] - a[1]) * 68100;
@@ -311,32 +361,13 @@ function polaczKoncaOsm(a, b) {
   if (m(a, b) < 0.5) return [a.slice()];
   return trasaOsmMiedzy(a, b) || (!osmDostepne() ? [a.slice(), b.slice()] : null)
 }
-/* Dwie przeciwne trasy tej samej linii tworzą jeden obieg, gdy ich końce krzyżowo
-   spotykają się w promieniu 100 m. T nie jest modyfikowane — powstaje geometria pochodna. */
-function petlaDlaTrasy(k) {
-  const t = T[k], A = t[3], a0 = A[0], a1 = A[A.length - 1];
-  let best = null;
-  T.forEach((u, j) => {
-    if (j === k || String(u[0]) !== String(t[0])) return;
-    const B = u[3], b0 = B[0], b1 = B[B.length - 1];
-    const d1 = m(a1, b0), d2 = m(b1, a0);
-    if (d1 > MAX_POLACZENIA_PETLI || d2 > MAX_POLACZENIA_PETLI) return;
-    const score = d1 + d2;
-    if (!best || score < best.score) best = { u, d1, d2, score }
-  });
-  if (!best) return null;
-  const u = best.u, B = u[3], c1 = polaczKoncaOsm(a1, B[0]), c2 = polaczKoncaOsm(B[B.length - 1], a0);
-  if (!c1 || !c2) return null;
-  const pa = geometriaTrasy(t);
-  // Dołączamy pełną trasę przeciwną, bez przycinania jej pierwszego ani ostatniego punktu.
-  // Ewentualna różnica między końcami jest krótkim odcinkiem łączącym; na końcu wracamy
-  // dokładnie do pierwszego punktu wybranej trasy.
-  const offsetB = pa[pa.length - 1] + c1.slice(1).reduce((z, p, j) => z + m(c1[j], p), 0);
-  const P = doklejPunkty(doklejPunkty(A, c1.slice(1)), B);
-  const Ppetla = doklejPunkty(P, c2.slice(1));
-  const s = t[4].map(x => x.slice());
-  u[4].forEach(x => { const y = x.slice(); y[0] += offsetB; s.push(y) });
-  return { P: Ppetla, s, partner: u }
+/* Trasy pozostają niezależne — nie łączymy końca wybranej trasy z początkiem
+   trasy przeciwnej, bo GPS mógł wtedy dopasować powrotny odcinek. */
+function petlaDlaTrasy() {
+  // Nie łączymy końca wybranej trasy z początkiem trasy przeciwnej.
+  // Taka sztuczna pętla powodowała, że GPS mógł dopasować pozycję do
+  // powrotnego odcinka i wyświetlać rosnącą odległość w złym kierunku.
+  return null;
 }
 
 /* czy dodatkowa zwrotnica leży na trasie (w tym samym kierunku jazdy); zwraca odległość na trasie i azymut */
@@ -1781,7 +1812,7 @@ $('exp').onclick = () => {
 
 /* ---------- start ---------- */
 zbudujGrupyBazowe();
-load(ri);
+load(wi);
 initFirebase();
 if (navigator.geolocation) navigator.geolocation.watchPosition(gps, () => msg('Brak GPS. Zezwól na lokalizację.'), { enableHighAccuracy: true, maximumAge: 1000, timeout: 20000 });
 else msg('Ta przeglądarka nie obsługuje GPS.');
