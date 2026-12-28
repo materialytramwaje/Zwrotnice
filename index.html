@@ -797,12 +797,12 @@ function klikNaMapie(ev) {
       if (k) {
         if (k.typ === 'dojazd') { tryb = null; e.h = k.h; przeliczOdnogi(e); zapiszExtra(e); paint(); msg('Kliknięto tor dojazdowy — ustawiono kierunek dojazdu z OSM (kierunki odnóg przeliczone).'); return }
         if (k.h != null && Math.abs(dif(e.h, k.h)) > 0.5) { e.h = normKat(k.h); przeliczOdnogi(e) }
-        const d = kierOdnogi(e.h, k.p), istn = e.b.findIndex(b => b.d === d), pierwsza = e.b.length === 0;
-        if (istn < 0 && e.b.length >= 8) { msg('Zwrotnica może mieć najwyżej 8 odnóg — usuń zbędną.'); return }
-        if (istn >= 0) e.b[istn] = { d, p: k.p }; else e.b.push({ d, p: k.p });
+        const d = kierOdnogi(e.h, k.p), pierwsza = e.b.length === 0;
+        if (e.b.length >= 8) { msg('Zwrotnica może mieć najwyżej 8 odnóg — usuń zbędną.'); return }
+        e.b.push({ d, p: k.p });
         if (pierwsza) e.def = d;
         tryb = null; zapiszExtra(e); paint();
-        msg(`${istn >= 0 ? 'Zaktualizowano' : 'Dodano'} odnogę ${d} z linii OSM${pierwsza ? ' (domyślny kierunek: ' + d + ')' : ''}.`)
+        msg(`Dodano odnogę ${d} z linii OSM${pierwsza ? ' (domyślny kierunek: ' + d + ')' : ''}.`)
       } else {
         if (m(q0, e.n) < 5) { msg('Kliknij dalej od zwrotnicy albo na linię OSM.'); return }
         if (e.b.length >= 8) { msg('Zwrotnica może mieć najwyżej 8 odnóg — usuń zbędną.'); return }
