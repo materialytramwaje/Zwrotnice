@@ -261,22 +261,50 @@ function doklejPunkty(a, b) {
   b.forEach(p => { if (!out.length || m(out[out.length - 1], p) > 0.5) out.push(p.slice()) });
   return out
 }
-/* Łącznik końców tras: preferuje wspólny odcinek jednego way OSM, a gdy OSM nie jest
-   jeszcze pobrany, używa krótkiego odcinka awaryjnego. */
-function polaczKoncaOsm(a, b) {
-  if (m(a, b) < 0.5) return [a.slice()];
-  let best = null;
-  if (osmDostepne()) for (const w of osmWays) {
-    const wa = wayNajblizej(w, a), wb = wayNajblizej(w, b);
-    if (!wa || !wb || wa.d > 18 || wb.d > 18) continue;
-    const p = wa.s <= wb.s ? wayFragment(w, wa.s, wb.s, Math.max(140, m(a, b) + 60)) : wayFragment(w, wb.s, wa.s, Math.max(140, m(a, b) + 60)).reverse();
-    if (p.length >= 2) {
-      p[0] = a.slice(); p[p.length - 1] = b.slice();
-      const score = wa.d + wb.d;
-      if (!best || score < best.score) best = { p, score }
+/* Najkrótsza ścieżka po grafie torów OSM między dwoma końcami trasy.
+   Węzły są łączone także wtedy, gdy Overpass podał je z minimalną różnicą pozycji. */
+function trasaOsmMiedzy(a, b) {
+  if (!osmDostepne()) return null;
+  const nodes = [], byKey = new Map(), adj = [];
+  const node = p => {
+    const key = `${Math.round(p[0] * 100000)},${Math.round(p[1] * 100000)}`;
+    if (byKey.has(key)) return byKey.get(key);
+    const id = nodes.length; byKey.set(key, id); nodes.push(p.slice()); adj.push([]);
+    return id
+  };
+  for (const w of osmWays) {
+    for (let j = 1; j < w.p.length; j++) {
+      const x = node(w.p[j - 1]), y = node(w.p[j]), d = m(w.p[j - 1], w.p[j]);
+      if (d > 0.1 && d < 500) { adj[x].push([y, d]); adj[y].push([x, d]) }
     }
   }
-  return best ? best.p : [a.slice(), b.slice()]
+  const near = q => {
+    let id = -1, bd = Infinity;
+    nodes.forEach((p, j) => { const d = m(q, p); if (d < bd) { bd = d; id = j } });
+    return bd <= 30 ? { id, d: bd } : null
+  };
+  const start = near(a), goal = near(b); if (!start || !goal) return null;
+  const dist = new Array(nodes.length).fill(Infinity), prev = new Array(nodes.length).fill(-1), used = new Uint8Array(nodes.length);
+  dist[start.id] = 0;
+  for (;;) {
+    let u = -1, best = Infinity;
+    for (let j = 0; j < dist.length; j++) if (!used[j] && dist[j] < best) { best = dist[j]; u = j }
+    if (u < 0 || best > 300) break;
+    if (u === goal.id) break;
+    used[u] = 1;
+    for (const [v, w] of adj[u]) if (!used[v] && dist[v] > best + w) { dist[v] = best + w; prev[v] = u }
+  }
+  if (!isFinite(dist[goal.id])) return null;
+  const path = [], seen = new Set();
+  for (let u = goal.id; u >= 0 && !seen.has(u); u = prev[u]) { seen.add(u); path.push(nodes[u].slice()); if (u === start.id) break }
+  if (path[path.length - 1] && m(path[path.length - 1], nodes[start.id]) > 1) return null;
+  path.reverse(); path[0] = a.slice(); path[path.length - 1] = b.slice();
+  return path
+}
+/* Łącznik końców tras: po OSM, a przed pobraniem OSM — prosty odcinek awaryjny. */
+function polaczKoncaOsm(a, b) {
+  if (m(a, b) < 0.5) return [a.slice()];
+  return trasaOsmMiedzy(a, b) || (!osmDostepne() ? [a.slice(), b.slice()] : null)
 }
 /* Dwie przeciwne trasy tej samej linii tworzą jeden obieg, gdy ich końce krzyżowo
    spotykają się w promieniu 100 m. T nie jest modyfikowane — powstaje geometria pochodna. */
@@ -292,14 +320,15 @@ function petlaDlaTrasy(k) {
     if (!best || score < best.score) best = { u, d1, d2, score }
   });
   if (!best) return null;
-  const u = best.u, B = u[3];
+  const u = best.u, B = u[3], c1 = polaczKoncaOsm(a1, B[0]), c2 = polaczKoncaOsm(B[B.length - 1], a0);
+  if (!c1 || !c2) return null;
   const pa = geometriaTrasy(t);
   // Dołączamy pełną trasę przeciwną, bez przycinania jej pierwszego ani ostatniego punktu.
   // Ewentualna różnica między końcami jest krótkim odcinkiem łączącym; na końcu wracamy
   // dokładnie do pierwszego punktu wybranej trasy.
-  const offsetB = pa[pa.length - 1] + m(a1, B[0]);
-  const P = doklejPunkty(A, B);
-  const Ppetla = doklejPunkty(P, [a0]);
+  const offsetB = pa[pa.length - 1] + c1.slice(1).reduce((z, p, j) => z + m(c1[j], p), 0);
+  const P = doklejPunkty(doklejPunkty(A, c1.slice(1)), B);
+  const Ppetla = doklejPunkty(P, c2.slice(1));
   const s = t[4].map(x => x.slice());
   u[4].forEach(x => { const y = x.slice(); y[0] += offsetB; s.push(y) });
   return { P: Ppetla, s, partner: u }
