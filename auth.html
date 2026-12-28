@@ -22,7 +22,7 @@
   <p id="stan">Łączę z Google…</p>
   <a id="powrot" class="btn" hidden href="#">Wróć do aplikacji Zwrotnice</a>
   <button id="ponow" type="button" hidden>Spróbuj ponownie</button>
-  <p class="sub">Ta strona służy tylko do logowania w aplikacji Zwrotnice na Androidzie. Po zalogowaniu wraca automatycznie do aplikacji.</p>
+  <p class="sub">Ta strona służy tylko do logowania w aplikacji Zwrotnice na Androidzie. Po zalogowaniu kliknij przycisk powrotu.</p>
 </div>
 <script src="https://www.gstatic.com/firebasejs/13.5.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/13.5.1/firebase-auth-compat.js"></script>
@@ -71,8 +71,8 @@
       const url = 'zwrotnice://auth?idToken=' + encodeURIComponent(token);
       powrot.href = url;
       powrot.hidden = false;
-      /* próbujemy wrócić automatycznie; jeśli przeglądarka zablokuje przekierowanie, zostaje przycisk */
-      try { location.href = url } catch (e) {}
+      /* Nie przekierowujemy automatycznie: Android zamykał wtedy kartę natychmiast.
+         Użytkownik świadomie klika powrót po zakończeniu logowania. */
     }).catch(function (e) {
       wyslane = false;
       blad(e)
