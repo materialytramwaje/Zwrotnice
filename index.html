@@ -186,7 +186,10 @@ function gps(g) {
     const f = Math.max(0, Math.min(1, (u * x + v * y) / (x * x + y * y || 1))), d = Math.hypot(u - f * x, v - f * y), s = A[j - 1] + f * (A[j] - A[j - 1]);
     const score = d + (pos != null && Math.abs(s - pos) > 300 ? 30 : 0); if (score < bd) { bd = score; best = s }
   }
-  if (best == null) { msg('GPS: jesteś poza wybraną trasą.'); return }
+  if (best == null) {
+    pos = null; draw(); $('distance').textContent = 'Poza trasą';
+    msg('GPS: jesteś poza wybraną trasą.'); return
+  }
   pos = best; msg(`GPS działa (dokładność ${Math.round(c.accuracy)} m).`); auto(); draw()
 }
 
