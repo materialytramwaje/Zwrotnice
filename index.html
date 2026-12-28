@@ -1014,6 +1014,9 @@ function paintLista(panel) {
       const wspolna = dodatkiGlobalne.some(g => g.id === e.id);
       opis.textContent = `Dodatkowa ${k + 1} (${wspolna ? 'wspólna' : 'lokalna'}): ${e.def}, linie ${e.linie.length ? e.linie.join(', ') : 'wszystkie'}, odnogi: ${e.b.length}`;
       r.append(opis, przycisk('Pokaż', () => { const g = G.find(x => x.extra && x.extra.id === e.id); if (g) wybierz(g) }));
+      if (mozeUsunacExtra(e)) r.append(przycisk(wspolna ? '🗑 Usuń z bazy' : '🗑 Usuń', () => {
+        if (confirm(wspolna ? 'Usunąć tę wspólną zwrotnicę z bazy? Zniknie dla wszystkich zalogowanych.' : 'Usunąć tę lokalną zwrotnicę?')) usunExtra(e)
+      }));
       panel.append(r)
     })
   }
