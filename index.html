@@ -129,7 +129,7 @@ function show() {
 }
 
 function load(k) {
-  ri = T[k] ? k : 0; R = Object.assign({}, T[ri], { 4: zwrotniceTrasy(ri) }); P = R[3]; A = [0]; for (let j = 1; j < P.length; j++) A.push(A[j - 1] + m(P[j - 1], P[j]));
+  ri = T[k] ? k : 0; const petla = petlaDlaTrasy(ri); R = Object.assign({}, T[ri], petla ? { 3: petla.P } : {}, { 4: zwrotniceTrasy(ri) }); P = R[3]; A = [0]; for (let j = 1; j < P.length; j++) A.push(A[j - 1] + m(P[j - 1], P[j]));
   pos = null; i = 0; manual = false; if (hold) { clearTimeout(hold); hold = null } $('r').value = ri; try { localStorage.zr = ri } catch (e) {}
   show(); draw()
 }
@@ -138,7 +138,9 @@ function load(k) {
 function odswiezZwrotnice() {
   if (!R) return;
   const stary = R[4][i];
-  R = Object.assign({}, T[ri], { 4: zwrotniceTrasy(ri) });
+  const petla = petlaDlaTrasy(ri);
+  R = Object.assign({}, T[ri], petla ? { 3: petla.P } : {}, { 4: zwrotniceTrasy(ri) });
+  P = R[3]; A = [0]; for (let j = 1; j < P.length; j++) A.push(A[j - 1] + m(P[j - 1], P[j]));
   if (stary) { const k = R[4].findIndex(x => x[5] === stary[5]); i = k >= 0 ? k : Math.max(0, Math.min(R[4].length - 1, i)) }
   draw()
 }
@@ -248,6 +250,57 @@ const nowyIdDodatku = () => (Date.now().toString(36) + Math.floor(Math.random() 
 const linieWszystkie = () => [...new Set(T.map(t => String(t[0])))];
 
 function geometriaTrasy(t) { const P = t[3], skum = [0]; for (let j = 1; j < P.length; j++) skum.push(skum[j - 1] + m(P[j - 1], P[j])); return skum }
+const MAX_POLACZENIA_PETLI = 100;
+function odlegloscDoPolilinii(n, P) {
+  let best = Infinity;
+  for (let j = 1; j < P.length; j++) best = Math.min(best, rzut(n, P[j - 1], P[j]).d);
+  return best
+}
+function doklejPunkty(a, b) {
+  const out = a.slice();
+  b.forEach(p => { if (!out.length || m(out[out.length - 1], p) > 0.5) out.push(p.slice()) });
+  return out
+}
+/* Łącznik końców tras: preferuje wspólny odcinek jednego way OSM, a gdy OSM nie jest
+   jeszcze pobrany, używa krótkiego odcinka awaryjnego. */
+function polaczKoncaOsm(a, b) {
+  if (m(a, b) < 0.5) return [a.slice()];
+  let best = null;
+  if (osmDostepne()) for (const w of osmWays) {
+    const wa = wayNajblizej(w, a), wb = wayNajblizej(w, b);
+    if (!wa || !wb || wa.d > 18 || wb.d > 18) continue;
+    const p = wa.s <= wb.s ? wayFragment(w, wa.s, wb.s, Math.max(140, m(a, b) + 60)) : wayFragment(w, wb.s, wa.s, Math.max(140, m(a, b) + 60)).reverse();
+    if (p.length >= 2) {
+      p[0] = a.slice(); p[p.length - 1] = b.slice();
+      const score = wa.d + wb.d;
+      if (!best || score < best.score) best = { p, score }
+    }
+  }
+  return best ? best.p : [a.slice(), b.slice()]
+}
+/* Dwie przeciwne trasy tej samej linii tworzą jeden obieg, gdy ich końce krzyżowo
+   spotykają się w promieniu 100 m. T nie jest modyfikowane — powstaje geometria pochodna. */
+function petlaDlaTrasy(k) {
+  const t = T[k], A = t[3], a0 = A[0], a1 = A[A.length - 1];
+  let best = null;
+  T.forEach((u, j) => {
+    if (j === k || String(u[0]) !== String(t[0])) return;
+    const B = u[3], b0 = B[0], b1 = B[B.length - 1];
+    const d1 = m(a1, b0), d2 = m(b1, a0);
+    if (d1 > MAX_POLACZENIA_PETLI || d2 > MAX_POLACZENIA_PETLI) return;
+    const score = d1 + d2;
+    if (!best || score < best.score) best = { u, d1, d2, score }
+  });
+  if (!best) return null;
+  const u = best.u, B = u[3], c1 = polaczKoncaOsm(a1, B[0]), c2 = polaczKoncaOsm(B[B.length - 1], a0);
+  const pa = geometriaTrasy(t), pb = geometriaTrasy(u);
+  const offsetB = pa[pa.length - 1] + c1.slice(1).reduce((z, p, j) => z + m(c1[j], p), 0);
+  const P = doklejPunkty(doklejPunkty(A, c1.slice(1)), B.slice(1));
+  const Ppetla = doklejPunkty(P, c2.slice(1));
+  const s = t[4].map(x => x.slice());
+  u[4].forEach(x => { const y = x.slice(); y[0] += offsetB; s.push(y) });
+  return { P: Ppetla, s, partner: u }
+}
 
 /* czy dodatkowa zwrotnica leży na trasie (w tym samym kierunku jazdy); zwraca odległość na trasie i azymut */
 function dopasujDodatek(t, e, bezLinii) {
@@ -257,7 +310,8 @@ function dopasujDodatek(t, e, bezLinii) {
   for (let j = 1; j < P.length; j++) {
     const a = P[j - 1], b = P[j], x = (b[0] - a[0]) * 111320, y = (b[1] - a[1]) * 68100, u = (e.n[0] - a[0]) * 111320, v = (e.n[1] - a[1]) * 68100;
     const dl = Math.hypot(x, y), f = Math.max(0, Math.min(1, (u * x + v * y) / (x * x + y * y || 1))), d = Math.hypot(u - f * x, v - f * y);
-    if (d <= 25 && (!best || d < best.d)) best = { d, s: skum[j - 1] + f * dl, h: Math.atan2(y, x) * 180 / Math.PI }
+    const limit = osmDostepne() ? 5 : 15;
+    if (d <= limit && (!best || d < best.d)) best = { d, s: skum[j - 1] + f * dl, h: Math.atan2(y, x) * 180 / Math.PI }
   }
   return best && Math.abs(dif(best.h, e.h)) <= 70 ? best : null
 }
@@ -268,7 +322,8 @@ function dodatkiDlaTrasy(t) {
 }
 /* zwrotnice wybranej trasy: dane tras + wspólne zmiany zwrotnic bazowych (nakładki) + zwrotnice dodatkowe */
 function zwrotniceTrasy(k) {
-  const t = T[k], maNakladki = Object.keys(zmianyBaz).length > 0;
+  const petla = petlaDlaTrasy(k);
+  const t0 = T[k], t = petla ? Object.assign([], t0, { 3: petla.P, 4: petla.s }) : t0, maNakladki = Object.keys(zmianyBaz).length > 0;
   if (!dodatkiWszystkie().length && !maNakladki) return t[4];
   const P = t[3], skum = geometriaTrasy(t), out = [];
   const rzutTrasy = (n, maxM) => {
@@ -282,7 +337,10 @@ function zwrotniceTrasy(k) {
   };
   t[4].forEach(s => {
     const sid = s[5], kl = sidDoGrupy[sid], ov = kl && zmianyBaz[kl];
-    if (!ov) { out.push(s); return }
+    if (!ov) {
+      if (odlegloscDoPolilinii([s[2], s[3]], P) <= (osmDostepne() ? 5 : 15)) out.push(s);
+      return
+    }
     if (ov.usunieta) return;                                   // zwrotnica usunięta przez admina/+5
     const br = ov.b.find(x => x.sid === sid); if (!br) return; // ta odnoga została usunięta
     const pr = rzutTrasy(ov.n, 45); if (!pr) return;           // przeniesiona poza tę trasę
@@ -421,7 +479,7 @@ function osmPobierz(bbox) {
     (j.elements || []).forEach(x => { if (x.type === 'way' && Array.isArray(x.geometry) && osmDodajWay(x.id, x.tags, x.geometry.map(g => [g.lat, g.lon]))) nowe++ });
     if (!osmZakres(bbox)) { osmObszary.push(bbox.slice()); if (osmObszary.length > 12) osmObszary.shift() }
     osmInfo = `Linie OSM: ${osmWays.length} odcinków torowych (teraz pobrano ${nowe}).`;
-    osmZapiszCache(); rysujOsm(); if (el && map && map.hasLayer(el)) paint();
+    osmZapiszCache(); rysujOsm(); if (typeof R !== 'undefined' && R) odswiezZwrotnice(); if (el && map && map.hasLayer(el)) paint();
     return true
   }).catch(e => {
     osmBlad = 'Nie udało się pobrać linii OSM: ' + ((e && e.message) || e);
