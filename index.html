@@ -29,6 +29,7 @@ summary{cursor:pointer;padding:6px 0}
 <div class="row" style="margin-top:8px"><button id="edit">✏️ Edytuj zwrotnice na mapie</button></div>
 <div id="c" hidden></div><div id="panel"></div><p id="msg" role="status">Czekam na GPS…</p>
 <p id="info"></p>
+<details id="pomoc" hidden><summary>Pomoc i urządzenia</summary><div id="pomocTresc"></div></details>
 <p><small>Wersja próbna. Sygnały w większości niesprawdzone, sprawdź zwrotnicę wzrokiem.</small></p>
 <script src="https://www.gstatic.com/firebasejs/13.5.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/13.5.1/firebase-auth-compat.js"></script>
@@ -1765,12 +1766,14 @@ function stanPostoju() {
 }
 
 function renderKonto() {
-  const k = $('konto'); k.innerHTML = '';
-  if (!FB) return;
+  const k = $('konto'), h = $('pomocTresc'), pomoc = $('pomoc');
+  k.innerHTML = ''; h.innerHTML = '';
+  const pokazPomoc = () => { pomoc.hidden = !h.childElementCount };
+  if (!FB) { pokazPomoc(); return }
   if (!ja) {
     const b = document.createElement('button'); b.id = 'login'; b.textContent = '🔑 Zaloguj przez Google'; b.onclick = zaloguj;
     const s = document.createElement('span'); s.className = 'sub'; s.textContent = 'Zaloguj się, aby zgłaszać poprawki kierunków zwrotnic.';
-    k.append(b, s); return
+    k.append(b); h.append(s); pokazPomoc(); return
   }
   const who = document.createElement('span'); who.className = 'who';
   const pkt = mojeKonto ? (mojeKonto.punkty || 0) : 0;
@@ -1778,7 +1781,7 @@ function renderKonto() {
   who.textContent = `👤 ${ja.nazwa} · ${pkt} pkt${rola}${pkt <= BLOKADA_PKT && !jestAdmin() ? ' · ⛔ blokada dodawania poprawek' : ''}`;
   const out = document.createElement('button'); out.textContent = 'Wyloguj'; out.onclick = () => FB.auth.signOut();
   const info = document.createElement('span'); info.className = 'sub'; info.textContent = 'Na postoju kliknij inny kierunek zwrotnicy, jeśli sygnał jest błędny. Gdy inny motorniczy wskaże to samo, zmiana zacznie obowiązywać wszystkich. Dodatkowe zwrotnice i wspólne zmiany zwrotnic bazowych (admin / +5 pkt) zapisują się od razu dla wszystkich zalogowanych.';
-  k.append(who, out, info);
+  k.append(who, out); h.append(info);
   if (mojeKonto) {
     const urz = mojeKonto.urzdzenia || {}, ids = Object.keys(urz);
     const box = document.createElement('div'); box.className = 'sub'; box.style.marginTop = '6px';
@@ -1795,8 +1798,9 @@ function renderKonto() {
       if (id !== deviceId) r.append(przycisk('Usuń', () => { if (confirm('Usunąć to urządzenie z konta? Zwolni to miejsce na nowe urządzenie.')) usunUrzadzenie(id) }));
       box.append(r)
     });
-    k.append(box)
+    h.append(box)
   }
+  pokazPomoc()
 }
 
 /* ---------- poprawki.json i eksport (zachowane) ---------- */
