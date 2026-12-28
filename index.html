@@ -292,11 +292,14 @@ function petlaDlaTrasy(k) {
     if (!best || score < best.score) best = { u, d1, d2, score }
   });
   if (!best) return null;
-  const u = best.u, B = u[3], c1 = polaczKoncaOsm(a1, B[0]), c2 = polaczKoncaOsm(B[B.length - 1], a0);
-  const pa = geometriaTrasy(t), pb = geometriaTrasy(u);
-  const offsetB = pa[pa.length - 1] + c1.slice(1).reduce((z, p, j) => z + m(c1[j], p), 0);
-  const P = doklejPunkty(doklejPunkty(A, c1.slice(1)), B.slice(1));
-  const Ppetla = doklejPunkty(P, c2.slice(1));
+  const u = best.u, B = u[3];
+  const pa = geometriaTrasy(t);
+  // Dołączamy pełną trasę przeciwną, bez przycinania jej pierwszego ani ostatniego punktu.
+  // Ewentualna różnica między końcami jest krótkim odcinkiem łączącym; na końcu wracamy
+  // dokładnie do pierwszego punktu wybranej trasy.
+  const offsetB = pa[pa.length - 1] + m(a1, B[0]);
+  const P = doklejPunkty(A, B);
+  const Ppetla = doklejPunkty(P, [a0]);
   const s = t[4].map(x => x.slice());
   u[4].forEach(x => { const y = x.slice(); y[0] += offsetB; s.push(y) });
   return { P: Ppetla, s, partner: u }
