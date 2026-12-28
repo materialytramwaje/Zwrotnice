@@ -231,10 +231,11 @@ function wybierzKierunek(q, hRuch) {
   return aktualny.d > 35 && best.x.d <= 25 && best.x.d + 20 < aktualny.d ? best.k : ri
 }
 
+const WYPRZEDZENIE_M = 150; // najbliższa zwrotnica jest pokazywana i zapowiadana wcześniej
 function auto() {
   if (manual || pos == null) return; let n = R[4].findIndex(s => s[0] >= pos - 5); if (n < 0) n = R[4].length - 1;
-  if (n === i + 1 && !hold && R[4][n][0] - pos > 60) { hold = setTimeout(() => { hold = null; i = n; draw() }, 3000); return }
-  if (hold && R[4][n][0] - pos > 60) return; clearTimeout(hold); hold = null; i = n
+  if (n === i + 1 && !hold && R[4][n][0] - pos > WYPRZEDZENIE_M) { hold = setTimeout(() => { hold = null; i = n; draw() }, 3000); return }
+  if (hold && R[4][n][0] - pos > WYPRZEDZENIE_M) return; clearTimeout(hold); hold = null; i = n
 }
 
 /* ---------- GPS, pozycja na trasie i postój (postój potrzebny do głosowania) ---------- */

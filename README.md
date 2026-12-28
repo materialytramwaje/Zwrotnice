@@ -15,7 +15,7 @@ i poprawki społeczności. Działa w przeglądarce (GitHub Pages) jako statyczna
 
 ## Funkcje (stan obecny)
 
-- 26 linii, 65 tras, GPS (dopasowanie do trasy), sygnał lewo/prosto/prawo, głos (jeden komunikat na zwrotnicę, do 150 m przed nią; PROSTO po PROSTO jest pomijane).
+- 26 linii, 65 tras, GPS (dopasowanie do trasy), sygnał lewo/prosto/prawo, głos (jeden komunikat na zwrotnicę, do 150 m przed nią; sygnał następnej zwrotnicy pojawia się od 150 m; PROSTO po PROSTO jest pomijane).
 - **Stały ciemny motyw** jest włączony domyślnie w aplikacji i stronie logowania (ciemne tło zmniejsza pobór energii na ekranach OLED/AMOLED).
 - Pętle na końcach tras: łączniki z OSM (osobna linia `const LACZNIKI=` po `const T=`, której nie ruszamy) domykają obieg w obie strony w 19 wariantach (m.in. linia 6, 2, 3, 9, 15–17, 19, 22–25, 27, 28, 31, 33). Łącznik jest dokładany tylko do pierwszego kierunku wariantu, więc GPS nie myli go z torem powrotnym.
 - **Pamięć kierunku jazdy** (`localStorage.zkier`): wybrany kierunek wariantu jest zapamiętywany i przywracany po ponownym otwarciu aplikacji (razem z pozycją na trasie, jeśli zapis ma mniej niż 30 min). Kierunek zmienia się tylko przy wyraźnym ruchu w drugą stronę lub po przejechaniu pętli — postój i szum GPS nie odwracają trasy. Dzięki temu pętla na końcu (np. Gocławek na linii 6) jest rozpoznawana i przejazd wraca drugim kierunkiem bez „poza trasą”.
