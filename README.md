@@ -8,13 +8,17 @@ i poprawki społeczności. Działa w przeglądarce (GitHub Pages) jako statyczna
 | Plik | Rola |
 | --- | --- |
 | `index.html` | cała aplikacja (dane tras w linii `const T=` — nie ruszać tej linii) |
+| `auth.html` | pomocnicza strona logowania Google dla aplikacji APK (otwierana w przeglądarce) |
 | `firebase-config.js` | konfiguracja projektu Firebase (uzupełnij po założeniu projektu) |
 | `firestore.rules` | reguły bezpieczeństwa Firestore (wklej do konsoli Firebase) |
 | `poprawki.json` | stary, statyczny plik poprawek — nadal wczytywany i eksportowany |
 
 ## Funkcje (stan obecny)
 
-- 26 linii, 65 tras, GPS (dopasowanie do trasy), sygnał lewo/prosto/prawo, głos.
+- 26 linii, 65 tras, GPS (dopasowanie do trasy), sygnał lewo/prosto/prawo, głos (jeden komunikat na zwrotnicę, do 150 m przed nią; PROSTO po PROSTO jest pomijane).
+- Pętle na końcach tras: łączniki z OSM (osobna linia `const LACZNIKI=` po `const T=`, której nie ruszamy) domykają obieg w obie strony w 19 wariantach (m.in. linia 6, 2, 3, 9, 15–17, 19, 22–25, 27, 28, 31, 33). Łącznik jest dokładany tylko do pierwszego kierunku wariantu, więc GPS nie myli go z torem powrotnym.
+- **Pamięć kierunku jazdy** (`localStorage.zkier`): wybrany kierunek wariantu jest zapamiętywany i przywracany po ponownym otwarciu aplikacji (razem z pozycją na trasie, jeśli zapis ma mniej niż 30 min). Kierunek zmienia się tylko przy wyraźnym ruchu w drugą stronę lub po przejechaniu pętli — postój i szum GPS nie odwracają trasy. Dzięki temu pętla na końcu (np. Gocławek na linii 6) jest rozpoznawana i przejazd wraca drugim kierunkiem bez „poza trasą”.
+- **Cofanie zwrotnic (poprzednie kursy)** — sekcja „↩️ Cofnij zwrotnice (poprzednie kursy)”: dla każdej linii zapisywanych jest do 20 poprzednich ustawień zwrotnic (też w `localStorage`, `zhist`); można przywrócić wybrane ustawienie jednym kliknięciem (np. po przejęciu tramwaju na krańcu).
 - Poprawianie kierunku zwrotnicy (lokalnie, w `localStorage`) — przyciski obok sygnału i edytor na mapie.
 - Mapa ulic (OpenStreetMap) i satelita (Geoportal).
 - **Edycja zwrotnic na mapie** (przycisk „✏️ Edytuj zwrotnice na mapie”):
@@ -136,6 +140,33 @@ kolekcję `poprawki` (maksymalnie ~275 dokumentów — po jednym na zwrotnicę),
 motorniczych dziennie limity są z zapasem. Brak Cloud Functions (dlatego logika i naliczanie punktów
 są po stronie klienta, a reguły pilnują poprawności zapisów).
 
+## Aplikacja Android (APK)
+
+W katalogu `android/` jest lekki wrapper WebView (Java + `androidx.browser` do Custom Tabs),
+który uruchamia `index.html` z zasobów APK i podtrzymuje nawigację w tle:
+
+- usługa pierwszoplanowa (`LokalizacjaService`, typ `location`) z blokadą `PARTIAL_WAKE_LOCK`
+  odbiera GPS z `LocationManager` i przekazuje pozycję do strony przez most `AndroidZwrotnice`
+  (działa też po zminimalizowaniu aplikacji i przy zgaszonym ekranie),
+- komunikaty głosowe idą do natywnego `TextToSpeech` (polski), więc grają także w tle,
+- strona ładuje się z `file:///android_asset/index.html`,
+- **logowanie Google w APK:** przycisk „Zaloguj przez Google” otwiera w Custom Tab (przeglądarce)
+  stronę `https://materialytramwaje.github.io/Zwrotnice/auth.html`, która loguje przez Firebase
+  (redirect) i wraca do aplikacji linkiem `zwrotnice://auth?idToken=...`; `MainActivity` przekazuje
+  token do strony, a ona loguje się przez `signInWithCredential`. Dzięki temu logowanie działa
+  mimo ograniczeń Google na OAuth w WebView. Wymaga opublikowanej strony GitHub Pages
+  (razem z `auth.html`) i domeny `materialytramwaje.github.io` na liście dozwolonych w Firebase.
+
+Zbudowanie APK (wymaga Android SDK + JDK 17+; skrypt sam znajdzie JDK z Gradle/Android Studio):
+
+```powershell
+python android/build.py
+```
+
+Skrypt przed kompilacją kopiuje aktualny `index.html`, `firebase-config.js` i `poprawki.json`
+do zasobów aplikacji, a gotowy plik zapisuje jako `Zwrotnice.apk` w katalogu głównym.
+Po zmianie `index.html` wystarczy ponownie uruchomić `python android/build.py`.
+
 ## Do zrobienia dalej
 
 1. ~~Firebase: logowanie, poprawki społeczności, cichy test z zaufaniem, punkty, blokada przy −3~~ (zrobione)
@@ -149,4 +180,4 @@ Pomysły na później:
 
 - automatyczne rozpoznawanie trasy z GPS (bez ręcznego wyboru linii),
 - zgłaszanie zwrotnic dodatkowych do wspólnej bazy (moderacja),
-- tryb offline (PWA / cache) i wrapper Android (Capacitor) do wersji `.apk` z GPS w tle.
+- tryb offline (PWA / cache) dla wersji przeglądarkowej.

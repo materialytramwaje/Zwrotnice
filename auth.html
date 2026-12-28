@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Logowanie Google — Zwrotnice</title>
+<style>
+  body{margin:0 auto;padding:24px 16px;max-width:460px;background:#eef0f2;color:#12161a;font:18px system-ui,sans-serif}
+  @media(prefers-color-scheme:dark){body{background:#10151a;color:#eef2f5}.box{background:#1b232b!important}}
+  .box{background:#fff;border-radius:16px;padding:18px}
+  h1{font-size:22px;margin:0 0 10px}
+  p{margin:8px 0;line-height:1.4}
+  a.btn,button{display:block;width:100%;box-sizing:border-box;margin-top:14px;padding:14px 16px;border:0;border-radius:12px;background:#1b7f3b;color:#fff;font:inherit;font-weight:600;text-align:center;text-decoration:none;cursor:pointer}
+  button{background:#d9dde1;color:#12161a}
+  .sub{font-size:15px;opacity:.75}
+  [hidden]{display:none!important}
+</style>
+</head>
+<body>
+<div class="box">
+  <h1>Logowanie Google</h1>
+  <p id="stan">Łączę z Google…</p>
+  <a id="powrot" class="btn" hidden href="#">Wróć do aplikacji Zwrotnice</a>
+  <button id="ponow" type="button" hidden>Spróbuj ponownie</button>
+  <p class="sub">Ta strona służy tylko do logowania w aplikacji Zwrotnice na Androidzie. Po zalogowaniu wraca automatycznie do aplikacji.</p>
+</div>
+<script src="https://www.gstatic.com/firebasejs/13.5.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/13.5.1/firebase-auth-compat.js"></script>
+<script src="firebase-config.js"></script>
+<script>
+(function () {
+  const stan = document.getElementById('stan');
+  const powrot = document.getElementById('powrot');
+  const ponow = document.getElementById('ponow');
+  const cfg = window.FIREBASE_CONFIG;
+  if (!window.firebase || !cfg || !cfg.apiKey) {
+    stan.textContent = 'Brak konfiguracji Firebase — logowanie jest niedostępne.';
+    return
+  }
+  firebase.initializeApp(cfg);
+  const auth = firebase.auth();
+  let wyslane = false;
+
+  function tekstBledu(e) {
+    const k = (e && e.code) || '';
+    const mapa = {
+      'auth/popup-closed-by-user': 'Logowanie zostało przerwane.',
+      'auth/cancelled-popup-request': 'Logowanie zostało przerwane.',
+      'auth/redirect-cancelled-by-user': 'Logowanie zostało przerwane.',
+      'auth/user-cancelled': 'Logowanie zostało przerwane.',
+      'auth/network-request-failed': 'Brak połączenia z internetem.',
+      'auth/unauthorized-domain': 'Ta domena nie jest autoryzowana w Firebase.',
+      'auth/operation-not-allowed': 'Logowanie Google nie jest włączone w konsoli Firebase.',
+      'auth/configuration-not-found': 'Najpierw włącz logowanie Google w konsoli Firebase.',
+      'auth/internal-error': 'Błąd wewnętrzny Firebase.'
+    };
+    return mapa[k] || (e && e.message) || 'Nieznany błąd logowania.'
+  }
+
+  function blad(e) {
+    stan.textContent = tekstBledu(e);
+    ponow.hidden = false;
+    powrot.hidden = true;
+  }
+
+  function wyslij(user) {
+    if (wyslane) return;
+    wyslane = true;
+    stan.textContent = 'Zalogowano jako ' + (user.displayName || user.email || 'konto Google') + '. Wracam do aplikacji…';
+    user.getIdToken().then(function (token) {
+      const url = 'zwrotnice://auth?idToken=' + encodeURIComponent(token);
+      powrot.href = url;
+      powrot.hidden = false;
+      /* próbujemy wrócić automatycznie; jeśli przeglądarka zablokuje przekierowanie, zostaje przycisk */
+      try { location.href = url } catch (e) {}
+    }).catch(function (e) {
+      wyslane = false;
+      blad(e)
+    })
+  }
+
+  function start() {
+    ponow.hidden = true;
+    powrot.hidden = true;
+    stan.textContent = 'Przekierowuję do Google…';
+    const provider = new firebase.auth.GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+    auth.signInWithRedirect(provider).catch(blad)
+  }
+
+  ponow.onclick = start;
+
+  auth.getRedirectResult().then(function (res) {
+    if (res && res.user) wyslij(res.user);
+    else if (auth.currentUser) wyslij(auth.currentUser);
+    else start()
+  }).catch(blad)
+})();
+</script>
+</body>
+</html>
