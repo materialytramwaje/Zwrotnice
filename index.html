@@ -9,7 +9,7 @@ body{margin:0 auto;padding:8px;max-width:520px;background:var(--bg);color:var(--
 select,button{font:inherit;border:0;border-radius:12px;background:var(--card);color:var(--fg);padding:12px}
 select{width:100%}#sig{display:flex;gap:8px;height:52vh;min-height:300px;margin:8px 0}
 .LEWO{background:#c62828!important;color:#fff!important}.PROSTO{background:#f5c400!important;color:#111!important}.PRAWO{background:#1b7f3b!important;color:#fff!important}
-#big{flex:3;border-radius:16px;display:flex;flex-direction:column;justify-content:center;align-items:center;font-weight:800;font-size:44px}#big span{font-size:150px;line-height:1}
+#big{flex:3;border-radius:16px;display:flex;flex-direction:column;justify-content:center;align-items:center;font-weight:800;font-size:44px}#big span{font-size:150px;line-height:1}#distance{text-align:center;font-size:28px;font-weight:700;min-height:36px;margin:6px 0}
 #alt{flex:1;display:flex;flex-direction:column;gap:8px}#alt button{flex:1;font-weight:700;font-size:16px;padding:4px}
 .row{display:flex;gap:8px}.row button{flex:1}#c{height:60vh;border-radius:12px;margin-top:8px}p{margin:8px 0}
 #konto{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0;font-size:15px}
@@ -22,12 +22,13 @@ summary{cursor:pointer;padding:6px 0}
 <select id="r" aria-label="Trasa"></select>
 <div id="konto" class="bar"></div>
 <div id="sig"><div id="big"></div><div id="alt"></div></div>
-<p id="info"></p>
+<p id="distance" aria-live="polite"></p>
 <div class="row"><button id="prev">◀ Poprzednia</button><button id="next">Następna ▶</button></div>
 <div class="row" style="margin-top:8px"><button id="live" hidden>Wróć do GPS</button><button id="mapb">Mapa</button></div>
 <div class="row" style="margin-top:8px"><button id="voice">🔇 Włącz głos</button><button id="exp">Eksportuj poprawki</button></div>
 <div class="row" style="margin-top:8px"><button id="edit">✏️ Edytuj zwrotnice na mapie</button></div>
 <div id="c" hidden></div><div id="panel"></div><p id="msg" role="status">Czekam na GPS…</p>
+<p id="info"></p>
 <p><small>Wersja próbna. Sygnały w większości niesprawdzone, sprawdź zwrotnicę wzrokiem.</small></p>
 <script src="https://www.gstatic.com/firebasejs/13.5.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/13.5.1/firebase-auth-compat.js"></script>
@@ -112,12 +113,13 @@ $('voice').onclick = () => {
 /* ---------- rysowanie sygnału ---------- */
 function draw() {
   speak(); const s = R[4][i];
-  if (!s) { $('big').className = 'PROSTO'; $('big').textContent = 'Brak zwrotnic'; $('alt').innerHTML = ''; return }
+  if (!s) { $('big').className = 'PROSTO'; $('big').textContent = 'Brak zwrotnic'; $('alt').innerHTML = ''; $('distance').textContent = ''; $('info').textContent = ''; return }
   const d = sig(s); $('big').className = d; $('big').innerHTML = `<span>${ar[d]}</span>${d}`;
   $('alt').innerHTML = Object.keys(ar).filter(x => x !== d).map(x => `<button class="${x}" data-d="${x}">${ar[x]}<br>${x}</button>`).join('');
   const left = pos == null ? null : Math.round(s[0] - pos);
   const zrodlo = bazDef(s[5]) ? 'Poprawka administratora (wspólna).' : fix[s[5]] ? 'Twoja poprawka.' : zatw[s[5]] ? 'Poprawka społeczności (zatwierdzona).' : shared[s[5]] ? 'Poprawka z pliku poprawki.json.' : dodatkiGlobalne.some(e => sidDodatku(e) === s[5]) ? 'Zwrotnica dodatkowa (wspólna).' : dodatki.some(e => sidDodatku(e) === s[5]) ? 'Twoja zwrotnica dodatkowa (lokalna).' : s[4] ? 'Potwierdzona.' : 'Niesprawdzona.';
-  $('info').textContent = `Zwrotnica ${i + 1} z ${R[4].length}. ${left == null ? '' : left >= 0 ? `Za ${left} m.` : `Minięta ${-left} m temu.`} ${zrodlo}`;
+  $('distance').textContent = left == null ? 'Odległość: —' : left >= 0 ? `Za ${left} m` : `Minięta ${-left} m temu`;
+  $('info').textContent = `Zwrotnica ${i + 1} z ${R[4].length}. ${zrodlo}`;
   $('live').hidden = !manual;
   dots.forEach((o, k) => o.setStyle({ fillColor: COL[sig(R[4][k])], radius: k === i ? 14 : 9 }))
 }
