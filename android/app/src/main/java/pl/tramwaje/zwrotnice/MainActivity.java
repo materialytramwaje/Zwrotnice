@@ -105,11 +105,23 @@ public class MainActivity extends Activity {
 
     private void wstrzyknijToken() {
         final String token = oczekujacyToken;
-        oczekujacyToken = null;
         if (webView == null || token == null) return;
-        final String js = "window.__apkZaloguj&&window.__apkZaloguj(" + JSONObject.quote(token) + ")";
+        wstrzyknijToken(token, 0);
+    }
+
+    private void wstrzyknijToken(final String token, final int proba) {
+        if (webView == null || token == null) return;
+        final String argument = JSONObject.quote(token);
         webView.post(() -> {
-            if (webView != null) webView.evaluateJavascript(js, null);
+            if (webView == null) return;
+            webView.evaluateJavascript("typeof window.__apkZaloguj === 'function' ? 'gotowe' : 'czekaj'", wynik -> {
+                if ("\"gotowe\"".equals(wynik)) {
+                    oczekujacyToken = null;
+                    webView.evaluateJavascript("window.__apkZaloguj(" + argument + ")", null);
+                } else if (proba < 20 && webView != null) {
+                    webView.postDelayed(() -> wstrzyknijToken(token, proba + 1), 250);
+                }
+            });
         });
     }
 
@@ -237,6 +249,13 @@ public class MainActivity extends Activity {
                     }
                 }
             });
+        }
+
+        @JavascriptInterface
+        public void zalogowano(boolean ok, String opis) {
+            runOnUiThread(() -> Toast.makeText(MainActivity.this,
+                    opis == null || opis.isEmpty() ? (ok ? "Zalogowano." : "Logowanie nieudane.") : opis,
+                    Toast.LENGTH_LONG).show());
         }
     }
 }

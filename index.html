@@ -80,6 +80,8 @@ function zapiszKier(q, teraz) {
 }
 
 let R, P, A, pos = null, i = 0, manual = false, hold = null, map, layer, dots = [], el;
+const POWROT_MS = 12 * 1000;
+let powrotTimer = null;
 const m = (a, b) => Math.hypot((a[0] - b[0]) * 111320, (a[1] - b[1]) * 68100);
 const msg = t => { $('msg').textContent = t };
 
@@ -159,9 +161,32 @@ function draw() {
   dots.forEach((o, k) => o.setStyle({ fillColor: COL[sig(R[4][k])], radius: k === i ? 14 : 9 }))
 }
 
+function wyczyscPowrotTimer() {
+  if (powrotTimer) { clearTimeout(powrotTimer); powrotTimer = null }
+}
+
+function uruchomPowrotTimer() {
+  wyczyscPowrotTimer();
+  powrotTimer = setTimeout(() => {
+    powrotTimer = null;
+    manual = false;
+    if (hold) { clearTimeout(hold); hold = null }
+    if (el && map && map.hasLayer(el)) $('edit').click();
+    $('panel').innerHTML = '';
+    $('c').hidden = true;
+    sel = null; tryb = null;
+    auto(); draw()
+  }, POWROT_MS)
+}
+
+/* Dotknięcie ekranu podczas mapy/edycji odnawia odliczanie. */
+document.addEventListener('pointerdown', () => {
+  if (powrotTimer) uruchomPowrotTimer()
+});
+
 function show() {
   if (!map) return; layer.clearLayers(); L.polyline(P, { weight: 4 }).addTo(layer);
-  dots = R[4].map((s, k) => L.circleMarker([s[2], s[3]], { color: '#000', weight: 2, fillOpacity: 1 }).on('click', () => { i = k; manual = true; if (hold) { clearTimeout(hold); hold = null } draw(); if (el && map.hasLayer(el)) paint() }).addTo(layer));
+  dots = R[4].map((s, k) => L.circleMarker([s[2], s[3]], { color: '#000', weight: 2, fillOpacity: 1 }).on('click', () => { i = k; manual = true; if (hold) { clearTimeout(hold); hold = null } uruchomPowrotTimer(); draw(); if (el && map.hasLayer(el)) paint() }).addTo(layer));
   const s = R[4][i]; map.setView(s ? [s[2], s[3]] : P[0], 18); draw()
 }
 
@@ -314,9 +339,9 @@ function gps(g) {
   msg(`GPS działa (dokładność ${Math.round(c.accuracy)} m).`); auto(); draw()
 }
 
-const go = k => { manual = true; if (hold) { clearTimeout(hold); hold = null } i = Math.max(0, Math.min(R[4].length - 1, i + k)); const s = R[4][i]; if (map && s) map.setView([s[2], s[3]]); draw(); if (el && map && map.hasLayer(el)) paint() };
+const go = k => { manual = true; uruchomPowrotTimer(); if (hold) { clearTimeout(hold); hold = null } i = Math.max(0, Math.min(R[4].length - 1, i + k)); const s = R[4][i]; if (map && s) map.setView([s[2], s[3]]); draw(); if (el && map && map.hasLayer(el)) paint() };
 $('prev').onclick = () => go(-1); $('next').onclick = () => go(1);
-$('live').onclick = () => { manual = false; auto(); draw() };
+$('live').onclick = () => { wyczyscPowrotTimer(); manual = false; auto(); draw() };
 $('r').onchange = e => load(+e.target.value);
 
 /* ---------- historia zwrotnic: cofanie do poprzednich kursów (osobno dla każdej linii) ---------- */
@@ -415,7 +440,7 @@ $('alt').onclick = e => { const b = e.target.closest('button'); if (!b) return; 
 $('mapb').onclick = () => {
   const c = $('c');
   if (!c.hidden && el && map && map.hasLayer(el)) { $('edit').click(); return }
-  c.hidden = !c.hidden; if (c.hidden) return;
+  c.hidden = !c.hidden; if (c.hidden) { wyczyscPowrotTimer(); return }
   if (!map) {
     map = L.map('c').setView(P[0], 18);
     const u = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 20, maxNativeZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
@@ -423,7 +448,7 @@ $('mapb').onclick = () => {
     L.control.layers({ 'Ulice': u, 'Satelita': sat }, null, { collapsed: false }).addTo(map); layer = L.layerGroup().addTo(map);
     map.on('click', klikNaMapie); map.on('moveend', rysujOsm)
   }
-  if (el && map.hasLayer(el)) { c.hidden = false; return } map.invalidateSize(); show(); c.scrollIntoView()
+  if (el && map.hasLayer(el)) { c.hidden = false; uruchomPowrotTimer(); return } map.invalidateSize(); show(); uruchomPowrotTimer(); c.scrollIntoView()
 };
 
 /* ============================================================
@@ -1110,11 +1135,13 @@ function klikNaMapie(ev) {
       if (k.typ === 'dojazd') { tryb = null; ov.h = k.h; zapiszBazowa(ov); msg('Kliknięto tor dojazdowy — ustawiono kierunek dojazdu z OSM.'); return }
       if (k.h != null && Math.abs(dif(ov.h, k.h)) > 0.5) ov.h = normKat(k.h);
       const d = kierOdnogi(ov.h, k.p);
+      /* Na starcie wykryj linie z geometrii, ale pozwól je później ręcznie zmienić. */
       ov.b.push({ sid: 'b' + nowyIdDodatku(), def: d, p: k.p, linie: liniePrzyPunkcie(ov.n, ov.h) });
       tryb = null; zapiszBazowa(ov); msg(`Dodano odnogę ${d} z linii OSM (domyślny kierunek: ${d}).`)
     } else {
       if (m(q0, ov.n) < 5) { msg('Kliknij dalej od zwrotnicy albo na linię OSM.'); return }
       const kat = brg(ov.n, q0), dl = Math.max(80, Math.min(250, Math.round(m(ov.n, q0) / 10) * 10)), d = kierZGeometrii(ov.h, kat);
+      /* Na starcie wykryj linie z geometrii, ale pozwól je później ręcznie zmienić. */
       ov.b.push({ sid: 'b' + nowyIdDodatku(), def: d, p: liniaOdnogi(ov.n, q0, dl), linie: liniePrzyPunkcie(ov.n, ov.h) });
       tryb = null; zapiszBazowa(ov); msg(`Dodano odnogę (${d}) — bez linii OSM w pobliżu.`)
     }
@@ -1277,6 +1304,22 @@ function paintLista(panel) {
   const lok = dodatki.filter(e => !dodatkiGlobalne.some(g => g.id === e.id)).length;
   panel.append(akapit(`Wybierz niebieski punkt na mapie (${G.length} zwrotnic). Pomarańczowe to zwrotnice dodatkowe: wspólne (${dodatkiGlobalne.length}) i lokalne (${lok}).`));
   G.forEach(x => L.circleMarker(x.n, { radius: 9, color: '#000', weight: 2, fillColor: x.extra ? KOL_DOD : '#1e6fd9', fillOpacity: 1, bubblingMouseEvents: false }).on('click', () => wybierz(x)).addTo(el));
+  const bazowe = G.filter(x => !x.extra);
+  if (bazowe.length) {
+    const detBazowe = document.createElement('details');
+    const sumBazowe = document.createElement('summary');
+    sumBazowe.textContent = `Wszystkie zwrotnice bazowe (${bazowe.length}) — niezależnie od wybranej linii`;
+    detBazowe.append(sumBazowe);
+    bazowe.forEach((x, k) => {
+      const r = document.createElement('div'); r.className = 'row'; r.style.marginTop = '6px';
+      const opis = document.createElement('span'); opis.className = 'sub'; opis.style.cssText = 'flex:1;text-align:left;margin:0';
+      const linie = [...new Set(Object.values(x.b).flatMap(b => [...(b.l || [])]))].map(String).sort((a, b) => Number(a) - Number(b));
+      opis.textContent = `Zwrotnica ${k + 1} · linie ${linie.join(', ') || '—'} · odnóg: ${Object.keys(x.b).length}`;
+      r.append(opis, przycisk('Edytuj', () => wybierz(x)));
+      detBazowe.append(r);
+    });
+    panel.append(detBazowe);
+  }
   if (tryb === 'punkt') {
     panel.append(akapit('Kliknij na mapie miejsce, w którym jest zwrotnica. Jeśli w pobliżu jest linia OSM (fioletowa), punkt zostanie do niej przyciągnięty, a kierunek dojazdu wzięty z kierunku jazdy toru.', 'sub'));
     panel.append(wiersz(przycisk('Anuluj', () => { tryb = null; paint() })))
@@ -1406,8 +1449,15 @@ function paintBazowaEdytor(panel, g, B) {
       };
       lab.append(cb, document.createTextNode(' ' + nr)); siatka.append(lab)
     });
-    det.append(siatka); panel.append(det)
-  });
+     det.append(siatka); panel.append(det)
+     panel.append(wiersz(
+       przycisk('🧭 Wykryj linie automatycznie', () => {
+         br.linie = liniePrzyPunkcie(ov.n, ov.h).sort((a, b) => Number(a) - Number(b));
+         zapiszBazowa(ov); paint(); msg(br.linie.length ? `Wykryto linie: ${br.linie.join(', ')}.` : 'Nie wykryto konkretnej linii — odnoga działa dla wszystkich linii.')
+       }),
+       przycisk('🌐 Wszystkie linie', () => { br.linie = []; zapiszBazowa(ov); paint(); msg('Odnoga będzie działać dla wszystkich linii.') })
+     ));
+   });
   if (tryb === 'odnoga') {
     panel.append(akapit('Kliknij na mapie linię OSM, w którą odchodzi dalszy tor (odnogę) — kształt i kierunek zostaną wzięte z toru. Kliknięcie toru dojazdowego ustawi kierunek dojazdu.', 'sub'));
     panel.append(wiersz(przycisk('Anuluj', () => { tryb = null; paint() })))
@@ -1515,6 +1565,7 @@ $('edit').onclick = () => {
   G = groups(); el = el || L.layerGroup(); osmEl = osmEl || L.layerGroup();
   map.removeLayer(layer); if (osmWidoczne) osmEl.addTo(map); el.addTo(map); sel = null; tryb = null;
   $('edit').textContent = '✅ Zakończ edycję'; map.setZoom(17);
+  uruchomPowrotTimer();
   if (!osmWays.length) osmWczytajCache();
   rysujOsm(); paint(); $('c').scrollIntoView();
   const s0 = R && R[4] && R[4][i] ? [R[4][i][2], R[4][i][3]] : null;
@@ -1613,13 +1664,22 @@ async function zaloguj() {
 
 /* wywoływane z MainActivity po powrocie z przeglądarki z tokenem Google (link zwrotnice://auth?idToken=...) */
 window.__apkZaloguj = async function (idToken) {
-  if (!FB || !idToken) return;
+  if (!FB || !idToken) {
+    if ($('apkAuth')) { $('apkAuth').hidden = false; $('apkAuth').textContent = 'Nie odebrano tokenu logowania.' }
+    return;
+  }
+  if ($('apkAuth')) { $('apkAuth').hidden = false; $('apkAuth').textContent = 'Kończę logowanie…' }
   try {
     const cred = firebase.auth.GoogleAuthProvider.credential(String(idToken));
     await FB.auth.signInWithCredential(cred);
-    if ($('apkAuth')) $('apkAuth').hidden = true;
+    if (window.AndroidZwrotnice && AndroidZwrotnice.zalogowano) AndroidZwrotnice.zalogowano(true, 'Zalogowano przez Google.');
     msg('Zalogowano przez Google.')
-  } catch (e) { msg('Logowanie: ' + bladLogowaniaTekst(e)) }
+  } catch (e) {
+    const opis = 'Logowanie: ' + bladLogowaniaTekst(e);
+    if ($('apkAuth')) { $('apkAuth').hidden = false; $('apkAuth').textContent = opis }
+    if (window.AndroidZwrotnice && AndroidZwrotnice.zalogowano) AndroidZwrotnice.zalogowano(false, opis);
+    msg(opis)
+  }
 };
 
 async function zapewnijKonto() {
@@ -1719,8 +1779,13 @@ function initFirebase() {
     const auth = firebase.auth(), db = firebase.firestore();
     if (window.FIREBASE_EMULATORY) { auth.useEmulator('http://127.0.0.1:9099'); db.useEmulator('127.0.0.1', 8080) }
     FB = { auth, db };
+    /* Nasłuch trzeba zarejestrować od razu. Na file:// próba IndexedDB może
+       trwać kilka sekund, a nie może blokować onAuthStateChanged ani tokenu
+       dostarczonego z linku zwrotnego Androida. */
+    auth.onAuthStateChanged(uzytkownikZmieniony);
+    auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL)
+      .catch(e => msg('Nie udało się zapisać sesji logowania: ' + bladLogowaniaTekst(e)));
     auth.getRedirectResult().catch(e => { if (e && e.code) msg('Logowanie: ' + bladLogowaniaTekst(e)) });
-    auth.onAuthStateChanged(uzytkownikZmieniony)
   } catch (e) { FB = null; msg('Firebase: ' + ((e && e.message) || e)) }
 }
 

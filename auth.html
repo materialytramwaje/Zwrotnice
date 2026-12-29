@@ -63,20 +63,23 @@
     powrot.hidden = true;
   }
 
-  function wyslij(user) {
+  function wyslij(user, credential) {
     if (wyslane) return;
+    const googleToken = credential && credential.idToken;
+    if (!googleToken) {
+      blad({ message: 'Brak tokenu Google z przekierowania. Spróbuj zalogować się ponownie.' });
+      return
+    }
     wyslane = true;
     stan.textContent = 'Zalogowano jako ' + (user.displayName || user.email || 'konto Google') + '. Wracam do aplikacji…';
-    user.getIdToken().then(function (token) {
-      const url = 'zwrotnice://auth?idToken=' + encodeURIComponent(token);
-      powrot.href = url;
-      powrot.hidden = false;
-      /* Nie przekierowujemy automatycznie: Android zamykał wtedy kartę natychmiast.
-         Użytkownik świadomie klika powrót po zakończeniu logowania. */
-    }).catch(function (e) {
-      wyslane = false;
-      blad(e)
-    })
+    const url = 'zwrotnice://auth?idToken=' + encodeURIComponent(googleToken);
+    powrot.href = url;
+    powrot.hidden = false;
+    /* Najpierw próbujemy wrócić automatycznie. Jeśli Android nie przejmie
+       linku, przycisk pozostaje jako pewny sposób powrotu ręcznego. */
+    setTimeout(function () {
+      try { location.href = url } catch (e) {}
+    }, 250);
   }
 
   function start() {
@@ -91,8 +94,7 @@
   ponow.onclick = start;
 
   auth.getRedirectResult().then(function (res) {
-    if (res && res.user) wyslij(res.user);
-    else if (auth.currentUser) wyslij(auth.currentUser);
+    if (res && res.user) wyslij(res.user, res.credential);
     else start()
   }).catch(blad)
 })();
