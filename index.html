@@ -1663,14 +1663,17 @@ async function zaloguj() {
 }
 
 /* wywoływane z MainActivity po powrocie z przeglądarki z tokenem Google (link zwrotnice://auth?idToken=...) */
-window.__apkZaloguj = async function (idToken) {
-  if (!FB || !idToken) {
+window.__apkZaloguj = async function (idToken, accessToken) {
+  if (!FB) return;
+  const idTok = idToken ? String(idToken) : null;
+  const accTok = accessToken ? String(accessToken) : null;
+  if (!idTok && !accTok) {
     if ($('apkAuth')) { $('apkAuth').hidden = false; $('apkAuth').textContent = 'Nie odebrano tokenu logowania.' }
     return;
   }
   if ($('apkAuth')) { $('apkAuth').hidden = false; $('apkAuth').textContent = 'Kończę logowanie…' }
   try {
-    const cred = firebase.auth.GoogleAuthProvider.credential(String(idToken));
+    const cred = firebase.auth.GoogleAuthProvider.credential(idTok, accTok);
     await FB.auth.signInWithCredential(cred);
     if (window.AndroidZwrotnice && AndroidZwrotnice.zalogowano) AndroidZwrotnice.zalogowano(true, 'Zalogowano przez Google.');
     msg('Zalogowano przez Google.')
@@ -1757,7 +1760,9 @@ async function uzytkownikZmieniony(user) {
       const u = d.data();
       /* ktoś zalogował się na nowym urządzeniu i wypadliśmy z listy (limit 2) → wyloguj */
       if (u.urzdzenia && !(deviceId in u.urzdzenia)) {
-        msg('To urządzenie zostało wylogowane, bo na koncie zalogowano się na innym urządzeniu (limit 2 urządzeń).');
+        const m = 'To urządzenie zostało wylogowane (limit 2 urządzeń na koncie).';
+        msg(m);
+        if (window.AndroidZwrotnice && AndroidZwrotnice.zalogowano) AndroidZwrotnice.zalogowano(false, m);
         FB.auth.signOut();
         return
       }
@@ -1767,7 +1772,11 @@ async function uzytkownikZmieniony(user) {
     unsubFix = FB.db.collection('poprawki').onSnapshot(snap => przetworzPoprawki(snap), e => msg('Społeczność: ' + bladTekst(e)));
     unsubDod = FB.db.collection('zwrotniceDodatkowe').onSnapshot(snap => przetworzDodatki(snap), e => msg('Dodatkowe zwrotnice: ' + bladTekst(e)));
     unsubBaz = FB.db.collection('zwrotniceBazowe').onSnapshot(snap => przetworzBazy(snap), e => msg('Zmiany zwrotnic bazowych: ' + bladTekst(e)))
-  } catch (e) { msg('Konto: ' + bladTekst(e)) }
+  } catch (e) {
+    const m = 'Konto: ' + bladTekst(e);
+    msg(m);
+    if (window.AndroidZwrotnice && AndroidZwrotnice.zalogowano) AndroidZwrotnice.zalogowano(false, m);
+  }
 }
 
 function initFirebase() {

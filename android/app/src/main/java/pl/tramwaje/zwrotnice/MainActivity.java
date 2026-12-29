@@ -97,9 +97,10 @@ public class MainActivity extends Activity {
         if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction())) return;
         Uri dane = intent.getData();
         if (dane == null || !"zwrotnice".equalsIgnoreCase(dane.getScheme()) || !"auth".equalsIgnoreCase(dane.getHost())) return;
-        String token = dane.getQueryParameter("idToken");
-        if (token == null || token.isEmpty()) return;
-        oczekujacyToken = token;
+        String idToken = dane.getQueryParameter("idToken");
+        String accessToken = dane.getQueryParameter("accessToken");
+        if ((idToken == null || idToken.isEmpty()) && (accessToken == null || accessToken.isEmpty())) return;
+        oczekujacyToken = (idToken == null ? "" : idToken) + "\n" + (accessToken == null ? "" : accessToken);
         if (stronaGotowa) wstrzyknijToken();
     }
 
@@ -111,13 +112,16 @@ public class MainActivity extends Activity {
 
     private void wstrzyknijToken(final String token, final int proba) {
         if (webView == null || token == null) return;
-        final String argument = JSONObject.quote(token);
+        final String[] czesci = token.split("\n", 2);
+        final String idToken = czesci.length > 0 ? czesci[0] : "";
+        final String accessToken = czesci.length > 1 ? czesci[1] : "";
+        final String argumenty = JSONObject.quote(idToken) + "," + JSONObject.quote(accessToken);
         webView.post(() -> {
             if (webView == null) return;
             webView.evaluateJavascript("typeof window.__apkZaloguj === 'function' ? 'gotowe' : 'czekaj'", wynik -> {
                 if ("\"gotowe\"".equals(wynik)) {
                     oczekujacyToken = null;
-                    webView.evaluateJavascript("window.__apkZaloguj(" + argument + ")", null);
+                    webView.evaluateJavascript("window.__apkZaloguj(" + argumenty + ")", null);
                 } else if (proba < 20 && webView != null) {
                     webView.postDelayed(() -> wstrzyknijToken(token, proba + 1), 250);
                 }

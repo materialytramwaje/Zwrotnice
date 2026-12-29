@@ -73,30 +73,59 @@
     wyslane = true;
     stan.textContent = 'Zalogowano jako ' + (user.displayName || user.email || 'konto Google') + '. Wracam do aplikacji…';
     const url = 'zwrotnice://auth?idToken=' + encodeURIComponent(googleToken);
+    const intentUrl = 'intent://auth?idToken=' + encodeURIComponent(googleToken) + '#Intent;scheme=zwrotnice;package=pl.tramwaje.zwrotnice;end';
     powrot.href = url;
     powrot.hidden = false;
-    /* Najpierw próbujemy wrócić automatycznie. Jeśli Android nie przejmie
-       linku, przycisk pozostaje jako pewny sposób powrotu ręcznego. */
-    setTimeout(function () {
-      try { location.href = url } catch (e) {}
-    }, 250);
+    stan.textContent = 'Zalogowano jako ' + (user.displayName || user.email || 'konto Google') + '. Kliknij przycisk poniżej, aby wrócić do aplikacji.';
+    /* Próbujemy wrócić automatycznie kilkoma sposobami. Jeśli Android nie
+       przejmie linku, przycisk pozostaje jako pewny sposób powrotu ręcznego. */
+    setTimeout(function () { try { location.href = url } catch (e) {} }, 150);
+    setTimeout(function () { try { location.href = intentUrl } catch (e) {} }, 700);
   }
 
   function start() {
     ponow.hidden = true;
     powrot.hidden = true;
-    stan.textContent = 'Przekierowuję do Google…';
+    stan.textContent = 'Otwieram logowanie Google…';
     const provider = new firebase.auth.GoogleAuthProvider();
     provider.setCustomParameters({ prompt: 'select_account' });
-    auth.signInWithRedirect(provider).catch(blad)
+    auth.signInWithPopup(provider).then(function (res) {
+      if (res && res.user) wyslij(res.user, res.credential);
+      else blad({ message: 'Nie otrzymano danych logowania.' });
+    }).catch(function (e) {
+      if (e && (e.code === 'auth/popup-blocked' || e.code === 'auth/operation-not-supported-in-this-environment' || e.code === 'auth/cancelled-popup-request')) {
+        const proba = Number(sessionStorage.getItem('zw_auth_proba') || '0');
+        if (proba >= 1) {
+          sessionStorage.removeItem('zw_auth_proba');
+          stan.textContent = 'Logowanie nie wróciło poprawnie z Google. Kliknij „Spróbuj ponownie”.';
+          ponow.hidden = false;
+          return;
+        }
+        sessionStorage.setItem('zw_auth_proba', '1');
+        stan.textContent = 'Przekierowuję do Google…';
+        auth.signInWithRedirect(provider).catch(function (e2) {
+          sessionStorage.removeItem('zw_auth_proba');
+          blad(e2);
+        });
+        return;
+      }
+      blad(e);
+    });
   }
 
   ponow.onclick = start;
 
   auth.getRedirectResult().then(function (res) {
-    if (res && res.user) wyslij(res.user, res.credential);
-    else start()
-  }).catch(blad)
+    if (res && res.user) {
+      sessionStorage.removeItem('zw_auth_proba');
+      wyslij(res.user, res.credential);
+    } else {
+      start();
+    }
+  }).catch(function (e) {
+    sessionStorage.removeItem('zw_auth_proba');
+    blad(e);
+  })
 })();
 </script>
 </body>
