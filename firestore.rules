@@ -65,6 +65,20 @@ service cloud.firestore {
         && d.autor is string && d.autorNazwa is string
         && d.autorNazwa.size() > 0 && d.autorNazwa.size() <= 80;
     }
+    function daneLacznika(d) {
+      return d.keys().hasOnly(['id','od','do','linia','p','autor','autorNazwa','utworzono','zmieniono'])
+        && d.id is string && d.id.matches('^[a-z0-9]{6,24}$')
+        && d.od is int && d.do is int && d.od >= 0 && d.do >= 0 && d.od < 100 && d.do < 100 && d.od != d.do
+        && d.linia is string && d.linia.size() > 0 && d.linia.size() <= 8
+        && d.p is list && d.p.size() >= 4 && d.p.size() <= 160 && d.p.size() % 2 == 0
+        && d.p[0] is number && d.p[1] is number
+        && d.p[0] >= -90 && d.p[0] <= 90 && d.p[1] >= -180 && d.p[1] <= 180
+        && d.p[d.p.size() - 2] is number && d.p[d.p.size() - 1] is number
+        && d.p[d.p.size() - 2] >= -90 && d.p[d.p.size() - 2] <= 90
+        && d.p[d.p.size() - 1] >= -180 && d.p[d.p.size() - 1] <= 180
+        && d.autor is string && d.autorNazwa is string
+        && d.autorNazwa.size() > 0 && d.autorNazwa.size() <= 80;
+    }
     function daneBazowe(d) {
       return d.keys().hasOnly(['klucz','usunieta','n','h','b','autor','autorNazwa','zmieniono'])
         && d.klucz is string && d.klucz.size() > 0 && d.klucz.size() <= 1500
@@ -369,6 +383,22 @@ service cloud.firestore {
         && daneBazowe(request.resource.data)
         && request.resource.data.klucz is string;
       allow delete: if mozeModerowac();
+    }
+
+    // ---------------- łuki pętli nauczone z GPS (wspólne) ----------------
+    // p: spłaszczona lista [lat, lng, lat, lng, ...], maks. 80 punktów (160 liczb)
+    match /lacznikiPetli/{id} {
+      allow read: if zalogowany();
+      allow create: if zalogowany()
+        && (jestAdmin() || moznaDodawac(moj()))
+        && request.resource.data.id == id
+        && daneLacznika(request.resource.data)
+        && request.resource.data.autor == moj()
+        && request.resource.data.utworzono == request.time
+        && request.resource.data.zmieniono == request.time;
+      allow update: if false;
+      allow delete: if zalogowany()
+        && (mozeModerowac() || resource.data.autor == moj());
     }
   }
 }

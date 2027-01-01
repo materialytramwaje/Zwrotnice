@@ -28,6 +28,7 @@ summary{cursor:pointer;padding:6px 0}
 <div class="row" style="margin-top:8px"><button id="voice">🔇 Włącz głos</button><button id="exp">Eksportuj poprawki</button></div>
 <div class="row" style="margin-top:8px"><button id="edit">✏️ Edytuj zwrotnice na mapie</button></div>
 <details id="historia" style="margin:8px 0"><summary>↩️ Cofnij zwrotnice (poprzednie kursy)</summary><div id="historiaTresc"></div></details>
+<details id="petle" style="margin:8px 0"><summary>🔁 Pętle z GPS</summary><div id="petleTresc"></div></details>
 <div id="c" hidden></div><div id="panel"></div><p id="msg" role="status">Czekam na GPS…</p>
 <p id="info"></p>
 <details id="pomoc" hidden><summary>Pomoc i urządzenia</summary><div id="pomocTresc"></div></details>
@@ -58,6 +59,9 @@ try { const d = JSON.parse(localStorage.zdodatkowe || '[]'); if (Array.isArray(d
 let dodatkiGlobalne = []; // wspólne dodatkowe zwrotnice (Firestore, widoczne dla wszystkich zalogowanych)
 let zmianyBaz = {};       // wspólne zmiany zwrotnic bazowych (Firestore): klucz grupy -> dokument
 let bazSid = {};          // wyliczane: sid gałęzi zwrotnicy bazowej -> { def, sid, ov, br }
+let lacznikiLokalne = []; // łuki pętli nauczone z GPS na tym urządzeniu (localStorage.zlaczniki)
+try { const l = JSON.parse(localStorage.zlaczniki || '[]'); if (Array.isArray(l)) lacznikiLokalne = l } catch (e) {}
+let lacznikiGlobalne = []; // wspólne łuki pętli nauczone z GPS (Firestore)
 let grupyBazowe = [], sidDoGrupy = {}; // surowe grupy z danych tras (const T): lista i sid -> klucz grupy
 const dodatkiWszystkie = () => dodatkiGlobalne.concat(dodatki.filter(e => !dodatkiGlobalne.some(g => g.id === e.id)));
 const ORYG_DEF = {};      // sid -> pierwotny kierunek z danych tras
@@ -101,6 +105,17 @@ T.forEach((t, k) => {
 WARIANTY.forEach((w, k) => $('r').add(new Option(`${w.linia}: ${w.od} ↔ ${w.do}`, k)));
 if (!WARIANTY[wi]) wi = 0;
 if (WARIANTY[wi]) ri = WARIANTY[wi].trasy[0];
+
+/* trasa przeciwna: ten sam wariant, przeciwne końce (np. Gocławek → Nowe Bemowo i Nowe Bemowo → Gocławek) */
+const PRZECIWNE = (() => {
+  const out = new Array(T.length).fill(-1);
+  const szukaj = (k, lista) => { const t = T[k]; return lista.find(j => j !== k && T[j][1] === t[2] && T[j][2] === t[1]) };
+  WARIANTY.forEach(w => w.trasy.forEach(k => { const j = szukaj(k, w.trasy); if (j !== undefined) out[k] = j }));
+  const wszystkie = T.map((_, i) => i);
+  for (let k = 0; k < T.length; k++) if (out[k] < 0) { const j = szukaj(k, wszystkie); if (j !== undefined) out[k] = j }
+  return out
+})();
+const przeciwnaTrasa = k => (PRZECIWNE[k] === undefined ? -1 : PRZECIWNE[k]);
 
 /* które linie przejeżdżają przez daną zwrotnicę */
 const LINIE = {};
@@ -207,7 +222,7 @@ function load(k) {
   const petla = petlaDlaTrasy(ri); R = Object.assign({}, T[ri], petla ? { 3: petla.P } : {}, { 4: zwrotniceTrasy(ri) }); P = R[3]; A = [0]; for (let j = 1; j < P.length; j++) A.push(A[j - 1] + m(P[j - 1], P[j]));
   i = pos == null ? 0 : R[4].findIndex(s => s[0] >= pos - 5); if (i < 0) i = Math.max(0, R[4].length - 1);
   manual = false; if (hold) { clearTimeout(hold); hold = null } $('r').value = wi; try { localStorage.zw = wi } catch (e) {}
-  show(); renderHistoria(); draw()
+  show(); renderHistoria(); renderPetle(); draw()
 }
 
 /* przelicza zwrotnice wybranej trasy po zmianie dodatkowych zwrotnic (zachowuje bieżącą zwrotnicę) */
@@ -309,10 +324,141 @@ function kierunekRuchu(c, q, v, teraz) {
   return null
 }
 
+/* ---------- ślad GPS: nauka brakujących łuków pętli z rzeczywistej jazdy ---------- */
+const SLAD_MAX = 1800, SLAD_STAROSC_MS = 20 * 60 * 1000, SLAD_MAKS_DOKLADNOSC = 60;
+let sladGps = [];   // ostatnie punkty [lat, lng, czas, dokładność]
+
+function dodajDoSladu(q, teraz, acc) {
+  if (acc != null && acc > SLAD_MAKS_DOKLADNOSC) return;
+  const ost = sladGps[sladGps.length - 1];
+  if (ost && teraz - ost[2] > 30000) sladGps = [];   // długa przerwa w GPS
+  if (ost) {
+    const dt = teraz - ost[2], d = m([ost[0], ost[1]], q);
+    if (dt < 1500 && d < 2.5) return;                // nie zapisuj zbyt gęsto
+    if (dt > 0 && d > 40 && d / (dt / 1000) > 40) return;   // skok GPS (ponad 144 km/h)
+  }
+  sladGps.push([q[0], q[1], teraz, acc == null ? 0 : acc]);
+  while (sladGps.length > SLAD_MAX || (sladGps.length && teraz - sladGps[0][2] > SLAD_STAROSC_MS)) sladGps.shift()
+}
+
+/* upraszczanie śladu (Douglas–Peucker, tolerancja w metrach) */
+function uproscSlad(p, tol) {
+  if (p.length <= 2) return p.slice();
+  const keep = new Uint8Array(p.length); keep[0] = keep[p.length - 1] = 1;
+  const odl = (q, a, b) => {
+    const x = (b[0] - a[0]) * 111320, y = (b[1] - a[1]) * 68100, u = (q[0] - a[0]) * 111320, v = (q[1] - a[1]) * 68100;
+    const f = Math.max(0, Math.min(1, (u * x + v * y) / (x * x + y * y || 1)));
+    return Math.hypot(u - f * x, v - f * y)
+  };
+  const rec = (a, b) => {
+    let naj = -1, dmax = tol;
+    for (let i = a + 1; i < b; i++) { const d = odl(p[i], p[a], p[b]); if (d > dmax) { dmax = d; naj = i } }
+    if (naj >= 0) { keep[naj] = 1; rec(a, naj); rec(naj, b) }
+  };
+  rec(0, p.length - 1);
+  return p.filter((_, i) => keep[i])
+}
+function wygladzSlad(p) {
+  if (p.length < 3) return p.map(q => q.slice());
+  return p.map((q, i) => i === 0 || i === p.length - 1 ? q.slice() : [(p[i - 1][0] + 2 * q[0] + p[i + 1][0]) / 4, (p[i - 1][1] + 2 * q[1] + p[i + 1][1]) / 4])
+}
+function uproscDoLimitu(p, maxPkt) {
+  let out = p;
+  for (let tol = 3; tol <= 40; tol *= 1.5) {
+    out = uproscSlad(p, tol);
+    if (out.length <= maxPkt) break
+  }
+  if (out.length > maxPkt) {
+    const krok = (out.length - 1) / (maxPkt - 1), wy = [];
+    for (let i = 0; i < maxPkt; i++) wy.push(out[Math.round(i * krok)]);
+    wy[0] = out[0]; wy[wy.length - 1] = out[out.length - 1]; out = wy
+  }
+  return out
+}
+function azymutPoczatkuTrasy(k) {
+  const p = T[k][3], a = p[0]; let skum = 0;
+  for (let i = 1; i < p.length; i++) { skum += m(p[i - 1], p[i]); if (skum >= 30) return brg(a, p[i]) }
+  return brg(p[0], p[p.length - 1])
+}
+/* Wycina z bufora ślad od końca trasy od (wyjazd z pętli) do początku trasy do.
+   Zwraca uproszczone punkty (pierwszy/ostatni przyciągnięte do końców tras) albo null.
+   Obsługuje dwa przypadki:
+   - koniec trasy od i początek trasy do są oddalone (> 60 m): szukamy ostatniego punktu
+     przy końcu trasy od i pierwszego późniejszego przy początku trasy do,
+   - leżą blisko siebie (pętla z jednym przystankiem): szukamy ostatniego przyjazdu na koniec
+     trasy od, wyjazdu z pętli i powrotu przy początku trasy do. */
+function wyciagnijLacznikZeSladu(od, cel, teraz) {
+  if (!sladGps.length || !czyPrzeciwna(od, cel) || znajdzLacznik(od, cel)) return null;
+  const P = T[od][3], Q = T[cel][3], koniec = P[P.length - 1], poczatek = Q[0];
+  const R = 30, MAX_WIEK = 20 * 60 * 1000;
+  let startBuf = 0;
+  while (startBuf < sladGps.length && teraz - sladGps[startBuf][2] > MAX_WIEK) startBuf++;
+  if (sladGps.length - startBuf < 4) return null;
+  const pt = i => [sladGps[i][0], sladGps[i][1]];
+  const hDo = azymutPoczatkuTrasy(cel);
+  const zgodny = i => {
+    const q = pt(i); let j = i - 1;
+    while (j >= startBuf && m(pt(j), q) < 6) j--;
+    if (j < startBuf) return false;
+    return Math.abs(dif(brg(pt(j), q), hDo)) <= 75
+  };
+  let i0 = -1, i1 = -1;
+  if (m(koniec, poczatek) > 60) {
+    /* ostatni punkt śladu przy końcu trasy od (przed wjazdem na pętlę) */
+    for (let i = sladGps.length - 1; i >= startBuf; i--) {
+      if (m(pt(i), koniec) <= R) { i0 = i; break }
+    }
+    if (i0 < 0 || i0 >= sladGps.length - 1) return null;
+    /* pierwszy punkt po nim, który jest przy początku trasy do i jedzie w jej stronę */
+    for (let i = i0 + 1; i < sladGps.length; i++) {
+      if (m(pt(i), poczatek) <= R && zgodny(i)) { i1 = i; break }
+    }
+    if (i1 < 0) return null
+  } else {
+    /* ostatnie przejście przy początku trasy do (na wyjściu z pętli) */
+    let iNear = -1;
+    for (let i = sladGps.length - 1; i >= startBuf + 2; i--) {
+      if (m(pt(i), poczatek) <= R && zgodny(i)) { iNear = i; break }
+    }
+    if (iNear < 0) return null;
+    /* początek klastra punktów wokół początku trasy do */
+    let cStart = iNear;
+    while (cStart - 1 >= startBuf && m(pt(cStart - 1), poczatek) <= R) cStart--;
+    /* przed klastrem powrotu szukamy najbliższego punktu przy końcu trasy od
+       (przyjazd na pętlę); punkty samej pętli są od niego dalej */
+    let best = -1, bestD = R;
+    for (let i = startBuf; i < cStart; i++) {
+      const d = m(pt(i), koniec);
+      if (d < bestD) { bestD = d; best = i }
+    }
+    if (best < 0) return null;
+    i0 = best;
+    best = iNear; bestD = m(pt(iNear), poczatek);
+    for (let i = cStart; i <= iNear; i++) {
+      const d = m(pt(i), poczatek);
+      if (d < bestD) { bestD = d; best = i }
+    }
+    i1 = best;
+    if (i0 >= i1) return null
+  }
+  const pts = sladGps.slice(i0, i1 + 1).map(x => [x[0], x[1]]);
+  const wy = [pts[0]];
+  for (let i = 1; i < pts.length; i++) if (m(wy[wy.length - 1], pts[i]) > 1.5) wy.push(pts[i]);
+  if (m(wy[wy.length - 1], pts[pts.length - 1]) > 0.1) wy.push(pts[pts.length - 1]);
+  if (wy.length < 2) return null;
+  const dlugosc = dlugoscPolilinii(wy);
+  if (dlugosc < 25 || dlugosc > 1500) return null;
+  for (let i = 1; i < wy.length; i++) if (m(wy[i - 1], wy[i]) > 120) return null;   // przeskok GPS
+  const upr = uproscDoLimitu(wygladzSlad(wy), 80);
+  upr[0] = koniec.slice(); upr[upr.length - 1] = poczatek.slice();
+  return upr.map(p => [Math.round(p[0] * 1e6) / 1e6, Math.round(p[1] * 1e6) / 1e6])
+}
+
 function gps(g) {
   const c = g.coords, q = [c.latitude, c.longitude], teraz = Date.now();
   const v = aktualizujRuch(c, teraz);
   const hRuch = kierunekRuchu(c, q, v, teraz);
+  dodajDoSladu(q, teraz, c.accuracy);
   /* pierwszy GPS po starcie: zapamiętana pozycja na trasie tylko jeśli jesteśmy blisko niej */
   if (pamPos) {
     const d = isFinite(pamPos.lat) && isFinite(pamPos.lng) ? Math.hypot((q[0] - pamPos.lat) * 111320, (q[1] - pamPos.lng) * 68100) : Infinity;
@@ -320,15 +466,27 @@ function gps(g) {
     pamPos = null
   }
   const kier = wybierzKierunek(q, hRuch);
-  let zmianaKier = false;
+  let zmianaKier = false, nowaPetla = false;
   if (kier !== ri) {
-    zmianaKier = true; ri = kier; const petla = petlaDlaTrasy(ri); R = Object.assign({}, T[ri], petla ? { 3: petla.P } : {}, { 4: zwrotniceTrasy(ri) }); P = R[3]; A = [0]; for (let j = 1; j < P.length; j++) A.push(A[j - 1] + m(P[j - 1], P[j])); i = 0; pos = null; try { localStorage.zw = wi } catch (e) {}
+    const poprzednia = ri;
+    zmianaKier = true; ri = kier;
+    if (czyPrzeciwna(poprzednia, kier)) nowaPetla = nauczSiePetli(poprzednia, kier);
+    const petla = petlaDlaTrasy(ri); R = Object.assign({}, T[ri], petla ? { 3: petla.P } : {}, { 4: zwrotniceTrasy(ri) }); P = R[3]; A = [0]; for (let j = 1; j < P.length; j++) A.push(A[j - 1] + m(P[j - 1], P[j])); i = 0; pos = null; try { localStorage.zw = wi } catch (e) {}
   }
   let best = null, bd = 60;
   for (let j = 1; j < P.length; j++) {
     const a = P[j - 1], b = P[j], x = (b[0] - a[0]) * 111320, y = (b[1] - a[1]) * 68100, u = (q[0] - a[0]) * 111320, vv = (q[1] - a[1]) * 68100;
     const f = Math.max(0, Math.min(1, (u * x + vv * y) / (x * x + y * y || 1))), d = Math.hypot(u - f * x, vv - f * y), s = A[j - 1] + f * (A[j] - A[j - 1]);
-    const score = d + (pos != null && Math.abs(s - pos) > 300 ? 30 : 0); if (score < bd) { bd = score; best = s }
+    let score = d;
+    if (pos != null) {
+      const ds = s - pos;
+      /* ciągłość pozycji: unikaj skoków po pętli/trasie, zwłaszcza do tyłu na postoju */
+      score += Math.min(Math.abs(ds), 400) * 0.03;
+      if (Math.abs(ds) > 250) score += 35;
+      if (ds < -40 && (v == null || v < 1.2)) score += Math.min(60, Math.abs(ds) * 0.2);
+      if (hRuch != null && ds < -80) score += 25;
+    }
+    if (score < bd) { bd = score; best = s }
   }
   if (best == null) {
     pos = null; draw(); $('distance').textContent = 'Poza trasą';
@@ -336,7 +494,7 @@ function gps(g) {
   }
   pos = best;
   if (zmianaKier || teraz - ostatniZapisKier > 2000) { zapiszKier(q, teraz); ostatniZapisKier = teraz }
-  msg(`GPS działa (dokładność ${Math.round(c.accuracy)} m).`); auto(); draw()
+  if (!nowaPetla) msg(`GPS działa (dokładność ${Math.round(c.accuracy)} m).`); auto(); draw()
 }
 
 const go = k => { manual = true; uruchomPowrotTimer(); if (hold) { clearTimeout(hold); hold = null } i = Math.max(0, Math.min(R[4].length - 1, i + k)); const s = R[4][i]; if (map && s) map.setView([s[2], s[3]]); draw(); if (el && map && map.hasLayer(el)) paint() };
@@ -414,6 +572,34 @@ function renderHistoria() {
     });
     if (!rozn) b.disabled = true;
     r.append(opis, b); box.append(r)
+  })
+}
+function renderPetle() {
+  const box = $('petleTresc'), det = $('petle'); if (!box || !det) return;
+  const w = WARIANTY[wi]; if (!w) return;
+  const opp = przeciwnaTrasa(ri), maPrzed = opp >= 0 && !!znajdzLacznik(opp, ri), maPo = opp >= 0 && !!znajdzLacznik(ri, opp);
+  const l = lacznikiWszystkie(), pelna = maPrzed && maPo;
+  det.querySelector('summary').textContent = `🔁 Pętle z GPS (${l.length}) — ${pelna ? 'ta trasa ma pełną pętlę' : 'uczą się z jazdy'}`;
+  box.innerHTML = '';
+  const nazwaTrasy = k => `${T[k][0]}: ${T[k][1]} → ${T[k][2]}`;
+  const status = opp < 0 ? 'Brak trasy przeciwnej.' : pelna ? 'Pełna pętla (oba łuki).' : maPrzed && !maPo ? 'Jest łuk przy początku, brakuje łuku przy końcu trasy.' : maPo && !maPrzed ? 'Jest łuk przy końcu, brakuje łuku przy początku trasy.' : 'Brak łuków pętli przy obu końcach.';
+  box.append(akapit(`Wybrana trasa: ${nazwaTrasy(ri)}. ${status}`, 'sub'));
+  box.append(akapit('Gdy przejedziesz koniec trasy i wjedziesz na początek trasy przeciwnej, aplikacja zapisze ślad GPS jako brakujący łuk pętli. Zalogowani użytkownicy mogą go udostępnić wszystkim.', 'sub'));
+  if (!l.length) { box.append(akapit('Brak nauczonych pętli. Przejedź pętlę na końcu trasy — łuk zapisze się automatycznie.')); return }
+  l.forEach(c => {
+    const wspolna = lacznikiGlobalne.some(g => g.id === c.id);
+    const r = document.createElement('div'); r.className = 'row'; r.style.marginTop = '6px';
+    const opis = document.createElement('span'); opis.className = 'sub'; opis.style.cssText = 'flex:1;text-align:left;margin:0';
+    const dl = Math.round(dlugoscPolilinii(c.p));
+    const kto = wspolna && c.autorNazwa ? ` • ${c.autorNazwa}` : '';
+    opis.textContent = `Linia ${c.linia}: ${T[c.od][2]} → ${T[c.do][1]} (${dl} m) • ${wspolna ? 'wspólna' : 'lokalna'}${kto}`;
+    r.append(opis);
+    if (!wspolna && FB && ja && mozeDodacLacznik()) r.append(przycisk('Opublikuj', () => opublikujLacznik(c)));
+    if (mozeUsunacLacznik(c)) r.append(przycisk('Usuń', () => {
+      if (!confirm(wspolna ? 'Usunąć tę wspólną pętlę z bazy? Zniknie dla wszystkich zalogowanych.' : 'Usunąć tę lokalną pętlę?')) return;
+      usunLacznik(c)
+    }));
+    box.append(r)
   })
 }
 
@@ -533,22 +719,82 @@ function polaczKoncaOsm(a, b) {
   if (m(a, b) < 0.5) return [a.slice()];
   return trasaOsmMiedzy(a, b) || (!osmDostepne() ? [a.slice(), b.slice()] : null)
 }
-/* Trasy przeciwne tego samego wariantu tworzą zamknięty obieg, gdy dołożymy
-   brakujące łuki pętli na końcach (LACZNIKI — geometria torów z OSM).
-   Łączniki dodajemy tylko do pierwszego kierunku wariantu; trasa przeciwna
-   zostaje bez zmian, więc GPS nie może pomylić jej z torem powrotnym. */
+/* ============================================================
+   PEŁNE PĘTLE: łączniki końców tras
+   - LACZNIKI: geometria z OSM (statyczna),
+   - lacznikiLokalne: łuki nauczone z GPS na tym urządzeniu,
+   - lacznikiGlobalne: łuki nauczone z GPS i udostępnione (Firestore).
+   Łącznik C[a→b] prowadzi od końca trasy a do początku trasy b
+   (a i b to trasy przeciwne tego samego wariantu).
+   Dla trasy k pełny obieg to:
+     [C[opp→k]: łuk przy początku] + trasa k + [C[k→opp]: łuk przy końcu].
+   ============================================================ */
+function czyPrzeciwna(od, cel) {
+  const a = T[od], b = T[cel];
+  return !!(a && b && od !== cel && String(a[0]) === String(b[0]) && a[1] === b[2] && a[2] === b[1])
+}
+function dlugoscPolilinii(p) { let d = 0; for (let i = 1; i < p.length; i++) d += m(p[i - 1], p[i]); return d }
+const lacznikiWszystkie = () => lacznikiGlobalne.concat(lacznikiLokalne.filter(l => !lacznikiGlobalne.some(g => g.id === l.id)));
+function poprawnyLacznik(l) {
+  if (!l || typeof l !== 'object') return false;
+  if (typeof l.id !== 'string' || !/^[a-z0-9]{6,24}$/.test(l.id)) return false;
+  if (!Number.isInteger(l.od) || !Number.isInteger(l.do) || l.od < 0 || l.do < 0 || l.od >= T.length || l.do >= T.length) return false;
+  if (!Array.isArray(l.p) || l.p.length < 2 || l.p.length > 120) return false;
+  for (const q of l.p) if (!poprawnyPunkt(q)) return false;
+  const a = T[l.od][3], b = T[l.do][3];
+  return m(l.p[0], a[a.length - 1]) <= 30 && m(l.p[l.p.length - 1], b[0]) <= 30
+}
+lacznikiLokalne = lacznikiLokalne.filter(poprawnyLacznik);
+function zapiszLacznikiLokalne() { try { localStorage.zlaczniki = JSON.stringify(lacznikiLokalne) } catch (e) {} }
+let lacznikiStaleCache = null;
+function lacznikiStale() {
+  if (lacznikiStaleCache) return lacznikiStaleCache;
+  const out = [];
+  for (const kl in LACZNIKI) {
+    const k = +kl, opp = przeciwnaTrasa(k), l = LACZNIKI[kl];
+    if (opp < 0 || !l) continue;
+    if (Array.isArray(l.po)) out.push({ od: k, do: opp, p: l.po });
+    if (Array.isArray(l.przed)) out.push({ od: opp, do: k, p: l.przed })
+  }
+  lacznikiStaleCache = out;
+  return out
+}
+/* czy łącznik pasuje geometrycznie do pary tras (także między liniami o wspólnej pętli) */
+function lacznikDoPary(l, od, cel) {
+  const a = T[od][3], b = T[cel][3];
+  return l.p.length >= 2 && m(l.p[0], a[a.length - 1]) <= 20 && m(l.p[l.p.length - 1], b[0]) <= 20
+}
+function znajdzLacznik(od, cel) {
+  if (!czyPrzeciwna(od, cel)) return null;
+  for (const l of lacznikiStale()) if ((l.od === od && l.do === cel) || lacznikDoPary(l, od, cel)) return l.p;
+  for (const l of lacznikiWszystkie()) if ((l.od === od && l.do === cel) || lacznikDoPary(l, od, cel)) return l.p;
+  return null
+}
+/* przyciąga końce łącznika do dokładnych końców tras (ciągłość pełnego obiegu) */
+function dopasujKoncLacznika(p, od, cel) {
+  const a = T[od][3], b = T[cel][3], out = [a[a.length - 1].slice()];
+  for (let i = 1; i < p.length - 1; i++) {
+    const q = p[i];
+    if (m(out[out.length - 1], q) > 0.5 && m(q, b[0]) > 0.5) out.push(q.slice())
+  }
+  if (m(out[out.length - 1], b[0]) > 0.1) out.push(b[0].slice());
+  return out
+}
 const pelneTrasy = new Map();
 function petlaDlaTrasy(k) {
   if (pelneTrasy.has(k)) return pelneTrasy.get(k);
-  const t = T[k], l = LACZNIKI[k];
+  const t = T[k], opp = przeciwnaTrasa(k);
+  const przed = opp >= 0 ? znajdzLacznik(opp, k) : null;
+  const po = opp >= 0 ? znajdzLacznik(k, opp) : null;
   let wynik = null;
-  if (l) {
+  if (przed || po) {
     let P = t[3], offset = 0;
-    if (l.przed) {
-      for (let j = 1; j < l.przed.length; j++) offset += m(l.przed[j - 1], l.przed[j]);
-      P = doklejPunkty(l.przed, P)
+    if (przed) {
+      const l = dopasujKoncLacznika(przed, opp, k);
+      for (let j = 1; j < l.length; j++) offset += m(l[j - 1], l[j]);
+      P = doklejPunkty(l, P)
     }
-    if (l.po) P = doklejPunkty(P, l.po);
+    if (po) P = doklejPunkty(P, dopasujKoncLacznika(po, k, opp));
     const s = offset ? t[4].map(x => { const y = x.slice(); y[0] += offset; return y }) : t[4];
     wynik = { P, s }
   }
@@ -1047,6 +1293,74 @@ async function usunExtra(e) {
     dodatki = dodatki.filter(x => x.id !== e.id);
     sel = null; tryb = null; zapiszDodatkowe(); paint();
     msg('Usunięto dodatkową zwrotnicę.')
+  }
+}
+
+/* ---------- pętle z GPS: zapis, udostępnianie i usuwanie ---------- */
+const mozeDodacLacznik = () => !!(ja && (jestAdmin() || moznaDodawacKonto()));
+const mozeUsunacLacznik = c => {
+  if (!lacznikiGlobalne.some(g => g.id === c.id)) return true;
+  if (!ja) return false;
+  return jestAdmin() || (mojeKonto && (mojeKonto.punkty || 0) >= 5) || c.autor === ja.uid
+};
+function powodBrakUprawnienLacznika() {
+  if (!FB) return 'Społeczność nieaktywna (uzupełnij firebase-config.js).';
+  if (!ja) return 'Zaloguj się, aby udostępnić pętlę innym.';
+  return 'Udostępnianie pętli jest dostępne dla kont bez blokady (punkty > -3, zaufanie ≥ 0).'
+}
+function nowyIdLacznika() { return 'p' + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36) }
+function zmienLaczniki() {
+  pelneTrasy.clear(); odswiezZwrotnice(); renderPetle();
+  if (el && map && map.hasLayer(el)) paint()
+}
+function zapiszLacznikLokalny(l) {
+  lacznikiLokalne = lacznikiLokalne.filter(x => x.id !== l.id);
+  lacznikiLokalne.push(l); zapiszLacznikiLokalne(); zmienLaczniki()
+}
+function nauczSiePetli(od, cel) {
+  const p = wyciagnijLacznikZeSladu(od, cel, Date.now());
+  if (!p) return false;
+  const l = { id: nowyIdLacznika(), od, do: cel, linia: String(T[od][0]), p, t: Date.now(), autor: ja ? ja.uid : null, autorNazwa: ja ? (ja.nazwa || 'Motorniczy').slice(0, 80) : '' };
+  zapiszLacznikLokalny(l);
+  if (FB && ja) {
+    if (mozeDodacLacznik()) { msg('Zapisano pętlę z GPS — udostępniam...'); opublikujLacznik(l) }
+    else msg('Zapisano pętlę z GPS lokalnie. ' + powodBrakUprawnienLacznika())
+  } else msg('Zapisano pętlę z GPS lokalnie — zaloguj się, aby udostępnić ją innym.');
+  return true
+}
+function daneLacznikaDoChmury(l) {
+  return {
+    id: l.id, od: l.od, do: l.do, linia: String(l.linia || T[l.od][0]),
+    p: l.p.flatMap(q => [Math.round(q[0] * 1e6) / 1e6, Math.round(q[1] * 1e6) / 1e6])
+  }
+}
+async function opublikujLacznik(l) {
+  if (!FB || !ja) { msg(powodBrakUprawnienLacznika()); return }
+  if (!mozeDodacLacznik()) { msg(powodBrakUprawnienLacznika()); return }
+  if (!poprawnyLacznik(l)) { msg('Nieprawidłowy kształt pętli.'); return }
+  if (lacznikiGlobalne.some(g => g.id === l.id)) return;
+  const juzJest = lacznikiGlobalne.some(g => lacznikDoPary(g, l.od, l.do) || lacznikDoPary(l, g.od, g.do));
+  if (juzJest) { msg('Ta pętla jest już we wspólnej bazie.'); return }
+  try {
+    await FB.db.collection('lacznikiPetli').doc(l.id).set(Object.assign(daneLacznikaDoChmury(l), {
+      autor: ja.uid, autorNazwa: (ja.nazwa || 'Motorniczy').slice(0, 80),
+      utworzono: firebase.firestore.FieldValue.serverTimestamp(), zmieniono: firebase.firestore.FieldValue.serverTimestamp()
+    }));
+    msg('Pętla z GPS opublikowana — widzą ją wszyscy zalogowani.')
+  } catch (err) { msg('Zapisano pętlę lokalnie — nie udało się jej udostępnić: ' + bladTekst(err)) }
+}
+async function usunLacznik(c) {
+  const wspolna = lacznikiGlobalne.some(g => g.id === c.id);
+  if (wspolna) {
+    if (!FB || !ja || !mozeUsunacLacznik(c)) { msg('Nie możesz usunąć tej wspólnej pętli.'); return }
+    try {
+      await FB.db.collection('lacznikiPetli').doc(c.id).delete();
+      lacznikiGlobalne = lacznikiGlobalne.filter(g => g.id !== c.id);
+      zmienLaczniki(); msg('Usunięto wspólną pętlę.')
+    } catch (err) { msg('Nie udało się usunąć pętli: ' + bladTekst(err)) }
+  } else {
+    lacznikiLokalne = lacznikiLokalne.filter(x => x.id !== c.id);
+    zapiszLacznikiLokalne(); zmienLaczniki(); msg('Usunięto lokalną pętlę.')
   }
 }
 
@@ -1582,7 +1896,7 @@ $('edit').onclick = () => {
      poprawki/{fid}      – jedna zwrotnica: zatwierdzony kierunek + ewentualny cichy test
      uzytkownicy/{uid}   – punkty, statystyki i ukryte zaufanie
    ============================================================ */
-let FB = null, ja = null, mojeKonto = null, unsubFix = null, unsubMe = null, unsubDod = null, unsubBaz = null, pierwszySnap = true;
+let FB = null, ja = null, mojeKonto = null, unsubFix = null, unsubMe = null, unsubDod = null, unsubBaz = null, unsubLac = null, pierwszySnap = true;
 const zamykane = {};        // fid -> czas ostatniej próby zamknięcia wygasłej propozycji
 let mojeOczekujace = {};    // fid -> { sid, kierunek } — własne ciche testy (do komunikatów)
 
@@ -1745,9 +2059,10 @@ async function uzytkownikZmieniony(user) {
   if (unsubMe) { unsubMe(); unsubMe = null }
   if (unsubDod) { unsubDod(); unsubDod = null }
   if (unsubBaz) { unsubBaz(); unsubBaz = null }
+  if (unsubLac) { unsubLac(); unsubLac = null }
   ja = null; mojeKonto = null; zatw = {}; mojeOczekujace = {}; pierwszySnap = true;
-  dodatkiGlobalne = []; zmianyBaz = {}; bazSid = {};
-  renderKonto(); odswiezEdytor(); draw();
+  dodatkiGlobalne = []; zmianyBaz = {}; bazSid = {}; lacznikiGlobalne = []; pelneTrasy.clear();
+  renderKonto(); odswiezEdytor(); renderPetle(); draw();
   if (el && map && map.hasLayer(el)) paint();
   if (!user || !FB) return;
   ja = { uid: user.uid, nazwa: user.displayName || (user.email || '').split('@')[0] || 'Motorniczy', foto: user.photoURL || '', email: String(user.email || '').toLowerCase() };
@@ -1766,12 +2081,13 @@ async function uzytkownikZmieniony(user) {
         FB.auth.signOut();
         return
       }
-      mojeKonto = u; renderKonto(); odswiezEdytor();
+      mojeKonto = u; renderKonto(); odswiezEdytor(); renderPetle();
       if (el && map && map.hasLayer(el)) paint()
     }, e => msg('Konto: ' + bladTekst(e)));
     unsubFix = FB.db.collection('poprawki').onSnapshot(snap => przetworzPoprawki(snap), e => msg('Społeczność: ' + bladTekst(e)));
     unsubDod = FB.db.collection('zwrotniceDodatkowe').onSnapshot(snap => przetworzDodatki(snap), e => msg('Dodatkowe zwrotnice: ' + bladTekst(e)));
-    unsubBaz = FB.db.collection('zwrotniceBazowe').onSnapshot(snap => przetworzBazy(snap), e => msg('Zmiany zwrotnic bazowych: ' + bladTekst(e)))
+    unsubBaz = FB.db.collection('zwrotniceBazowe').onSnapshot(snap => przetworzBazy(snap), e => msg('Zmiany zwrotnic bazowych: ' + bladTekst(e)));
+    unsubLac = FB.db.collection('lacznikiPetli').onSnapshot(snap => przetworzLaczniki(snap), e => msg('Pętle z GPS: ' + bladTekst(e)))
   } catch (e) {
     const m = 'Konto: ' + bladTekst(e);
     msg(m);
@@ -1840,6 +2156,28 @@ function przetworzBazy(snap) {
     z[x.klucz] = Object.assign({}, x, { id: d.id })
   });
   zmianyBaz = z; przebudujBazSid(); odswiezEdytor();
+  if (el && map && map.hasLayer(el)) paint()
+}
+
+function przetworzLaczniki(snap) {
+  const lista = [];
+  snap.forEach(d => {
+    const raw = d.data();
+    if (!raw || raw.id !== d.id) return;
+    const p = Array.isArray(raw.p) && raw.p.length && typeof raw.p[0] === 'number'
+      ? Array.from({ length: Math.floor(raw.p.length / 2) }, (_, i) => [raw.p[i * 2], raw.p[i * 2 + 1]])
+      : raw.p;
+    const l = { id: raw.id, od: raw.od, do: raw.do, linia: String(raw.linia || ''), p, autor: raw.autor || null, autorNazwa: raw.autorNazwa || '' };
+    if (!poprawnyLacznik(l) || !czyPrzeciwna(l.od, l.do)) return;
+    lista.push(l)
+  });
+  lacznikiGlobalne = lista;
+  /* lokalne kopie wspólnych łuków (te same id) są już zbędne */
+  if (lacznikiLokalne.some(l => lista.some(g => g.id === l.id))) {
+    lacznikiLokalne = lacznikiLokalne.filter(l => !lista.some(g => g.id === l.id));
+    zapiszLacznikiLokalne()
+  }
+  pelneTrasy.clear(); odswiezZwrotnice(); renderPetle();
   if (el && map && map.hasLayer(el)) paint()
 }
 
